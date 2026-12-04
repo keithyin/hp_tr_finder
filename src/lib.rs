@@ -18,6 +18,6 @@ pub use kmer::{all_seq_kmer_finder, single_seq_kmer_finder, KmerSpec};
 pub use motif::{is_primitive_motif, simplify_motif, UnitAndRepeats};
 pub use region::{expand_regions, merge_region, Pos2Regions, Region2Motif};
 
-// crate 内共享（正则与 kmer 两条查找路径共用的去重管线与命中记录）
+// crate 内共享（正则与 kmer 两条查找路径共用的收尾管线：物化 + 去重）
 pub(crate) use dedup::{dedup_nested_hits, dedup_rotation_hits};
-pub(crate) use finder::record_hit;
+pub(crate) use finder::finalize_hits;

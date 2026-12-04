@@ -2,8 +2,8 @@
 //!
 //! 调用方通过 `create_finder` 按算法构建 finder，面向 `TrFinder` trait 使用，
 //! 无需感知 kmer / regex 两条路径的模块与签名差异；底层复用 `kmer` / `finder`
-//! 模块的既有实现与去重管线（record_hit → 旋转去重 → 可选嵌套去重），
-//! 输出统一为 `Region2Motif<Arc<String>>`。
+//! 模块的既有实现与统一收尾管线（finalize_hits：物化 → 旋转去重 → 可选嵌套
+//! 去重），输出统一为 `Region2Motif<Arc<String>>`。
 
 use std::{borrow::Borrow, collections::HashMap, hash::Hash, sync::Arc};
 
@@ -94,8 +94,8 @@ impl FinderSpec {
 /// 由 `KmerFinder` / `RegexFinder` 实现；多条序列查找见 `TrFinderSeqs`
 /// 扩展 trait（独立定义以保持本 trait 的 dyn 兼容）。
 pub trait TrFinder: std::fmt::Debug {
-    /// 单条序列查找：命中写入 `(motif)N` 标注（match_patterns 内联缓存），
-    /// 再依次旋转/嵌套去重。
+    /// 单条序列查找：扫描产出裸 candidate 后，由共享管线 `finalize_hits`
+    /// 统一物化（`(motif)N` 标注 + match_patterns 内联缓存）并去重。
     fn find_seq(
         &self,
         seq: &str,

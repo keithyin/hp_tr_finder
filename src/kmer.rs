@@ -8,13 +8,13 @@
 //! - 仅匹配大写 ACGT（与正则路径的字符级匹配语义一致，N/小写天然断链）；
 //! - 仅处理 primitive k-mer（复用 `is_primitive_motif`，镜像正则路径的
 //!   `generate_motifs` 过滤），避免 ATAT 等 4-mer 与 2-mer 重复报告；
-//! - 命中写入 `(motif)N` 标注后复用 `dedup` 模块的旋转/嵌套去重管线，输出零改动。
+//! - 产出裸 candidate（`(start, end, motif)`）后交给 `finder::finalize_hits`
+//!   统一物化（`(motif)N` 标注 + 内联缓存）并复用 `dedup` 模块的旋转/嵌套
+//!   去重管线，与正则路径同构，输出零改动。
 
 use std::{collections::HashMap, hash::Hash, sync::Arc};
 
-use crate::{
-    dedup_nested_hits, dedup_rotation_hits, is_primitive_motif, record_hit, Region2Motif,
-};
+use crate::{finalize_hits, is_primitive_motif, Region2Motif};
 
 /// k-mer 查找规格：unit 模式为 (k, min_repeats) 列表（k 限 1..=6）；
 /// motif 模式为化简后的 (motif, min_repeats) 列表。
@@ -156,8 +156,9 @@ fn motif_hits(seq: &str, motifs: &[(String, usize)]) -> Vec<(usize, usize, Strin
     hits
 }
 
-/// 单条序列 k-mer 查找：命中写入 `(motif)N` 标注（match_patterns 内联缓存 +
-/// Region2Motif），再依次旋转/嵌套去重，与正则路径管线同构。
+/// 单条序列 k-mer 查找：扫描层产出裸 candidate，交给 `finalize_hits`
+/// 统一物化（`(motif)N` 标注 + match_patterns 内联缓存）并去重，
+/// 与正则路径管线同构。
 pub fn single_seq_kmer_finder(
     spec: &KmerSpec,
     match_patterns: &mut HashMap<String, Arc<String>>,
@@ -169,17 +170,7 @@ pub fn single_seq_kmer_finder(
         KmerSpec::Motifs(motifs) => motif_hits(seq, motifs),
     };
 
-    let mut region2motif = Region2Motif::default();
-    for (start, end, motif) in hits {
-        record_hit(&mut region2motif, match_patterns, start, end, &motif);
-    }
-
-    let deduped = dedup_rotation_hits(region2motif);
-    if dedup_nested {
-        dedup_nested_hits(deduped)
-    } else {
-        deduped
-    }
+    finalize_hits(hits, match_patterns, dedup_nested)
 }
 
 /// 多条序列 k-mer 查找，签名与 `all_seq_hp_tr_finder` 对齐。

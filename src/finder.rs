@@ -1,48 +1,72 @@
-//! 正则路径的 TR 查找：逐 motif 正则扫描序列并记录命中
-//! （`--algorithm regex`，结果对比用）。
+//! 正则路径的 TR 查找：逐 motif 正则扫描序列产出裸 candidate（`RawHits`），
+//! 并提供两条查找路径（regex / kmer）共用的收尾管线：物化 + 去重。
+//!
+//! 架构：扫描层只产出 `(start, end, motif)` 裸 candidate，不做任何去重或
+//! 物化；`finalize_hits` 统一完成 `(motif)N` 格式化、match_patterns 内联
+//! 缓存、写入 `Region2Motif`、旋转去重与可选嵌套去重。（`--algorithm regex`，
+//! 结果对比用）
 
 use regex::Regex;
 use std::{borrow::Borrow, collections::HashMap, fmt::Debug, hash::Hash};
 
-use crate::dedup::{dedup_nested_hits, dedup_rotation_hits};
 use crate::region::Region2Motif;
+use crate::{dedup_nested_hits, dedup_rotation_hits};
 
-/// 将一条命中按 `(motif)N` 格式写入 match_patterns（内联缓存）与
-/// region2motif（同区间已存在时跳过）。正则与 kmer 两条查找路径共用。
-pub(crate) fn record_hit<Pat>(
-    region2motif: &mut Region2Motif<Pat>,
+/// 裸 candidate：两条查找路径的统一中间产物，`(start, end, motif)`。
+pub(crate) type RawHits = Vec<(usize, usize, String)>;
+
+/// 统一收尾管线（正则与 kmer 两条查找路径共用，接替原 `record_hit`）：
+/// 物化（`(motif)N` 格式化 + match_patterns 内联缓存）→ 旋转去重 →
+/// 可选嵌套去重。
+///
+/// 写入不变量（debug_assert）：同区间旧值若存在，必与新 pattern 相同。
+/// 依据 Fine–Wilf 定理：primitive motif 且 min_repeats ≥ 2 时，同 span
+/// 不同 motif 的碰撞不可能发生——span ≥ 2·max(p,q) ≥ p+q > p+q−gcd(p,q)
+/// 强制公共周期 ⇒ 短周期一方 motif 非 primitive，矛盾。同 pattern 的重复
+/// 写入覆盖的是同一缓存值（内联），行为等价于跳过。
+pub(crate) fn finalize_hits<Pat>(
+    hits: RawHits,
     match_patterns: &mut HashMap<String, Pat>,
-    start: usize,
-    end: usize,
-    motif: &str,
-) where
-    Pat: From<String> + Clone + Debug,
+    dedup_nested: bool,
+) -> Region2Motif<Pat>
+where
+    Pat: From<String> + Clone + Borrow<String> + Debug,
 {
-    let match_pat = format!("({}){}", motif, (end - start) / motif.len());
-    let pat = match_patterns
-        .entry(match_pat.clone())
-        .or_insert_with(|| match_pat.clone().into());
-    if !region2motif.contains_key(&(start, end)) {
-        region2motif.insert((start, end), pat.clone());
+    let mut region2motif = Region2Motif::default();
+    for (start, end, motif) in hits {
+        let match_pat = format!("({}){}", motif, (end - start) / motif.len());
+        let pat = match_patterns
+            .entry(match_pat.clone())
+            .or_insert_with(|| match_pat.clone().into());
+        let prev = region2motif.insert((start, end), pat.clone());
+        debug_assert!(
+            prev.as_ref().is_none_or(|p| *p.borrow() == match_pat),
+            "same-span hits with different primitive motifs at {start}..{end}"
+        );
+    }
+
+    let deduped = dedup_rotation_hits(region2motif);
+    if dedup_nested {
+        dedup_nested_hits(deduped)
+    } else {
+        deduped
     }
 }
 
-pub fn hp_tr_finder<RegK, Pat>(
-    regs: &HashMap<RegK, Regex>,
-    seq: &str,
-    region2motif: &mut Region2Motif<Pat>,
-    match_patterns: &mut HashMap<String, Pat>,
-) where
-    RegK: std::borrow::Borrow<String>,
-    Pat: From<String> + Clone + Debug,
+/// 正则路径的裸 candidate 提取：逐 motif 正则扫描序列，
+/// 产出 `(start, end, motif)`。不含物化与去重。
+pub fn hp_tr_finder<RegK>(regs: &HashMap<RegK, Regex>, seq: &str) -> RawHits
+where
+    RegK: Borrow<String>,
 {
+    let mut hits = Vec::new();
     for (motif, reg) in regs {
+        let motif = motif.borrow();
         for m in reg.find_iter(seq) {
-            record_hit(region2motif, match_patterns, m.start(), m.end(), motif.borrow());
+            hits.push((m.start(), m.end(), motif.clone()));
         }
     }
-
-    // regions
+    hits
 }
 
 pub fn single_seq_hp_tr_finder<RegK, MotifT>(
@@ -55,17 +79,11 @@ where
     RegK: std::borrow::Borrow<String>,
     MotifT: From<String> + Clone + Borrow<String> + Debug,
 {
-    let mut region2motif = Region2Motif::default();
-    all_regs.iter().for_each(|regs| {
-        hp_tr_finder(regs, seq, &mut region2motif, match_patterns);
-    });
-
-    let deduped = dedup_rotation_hits(region2motif);
-    if dedup_nested {
-        dedup_nested_hits(deduped)
-    } else {
-        deduped
-    }
+    let hits: RawHits = all_regs
+        .iter()
+        .flat_map(|regs| hp_tr_finder(regs, seq))
+        .collect();
+    finalize_hits(hits, match_patterns, dedup_nested)
 }
 
 pub fn all_seq_hp_tr_finder<RegK, SeqK, SeqV, MotifT>(
@@ -95,7 +113,7 @@ where
 mod tests {
     use super::*;
     use crate::motif::UnitAndRepeats;
-    use std::{collections::HashMap, sync::Arc};
+    use std::sync::Arc;
 
     #[test]
     fn test_tr_finder() {
@@ -220,5 +238,41 @@ mod tests {
                 (16, 21, "(T)5".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn test_finalize_hits_materializes_and_dedups() {
+        // 裸 candidate 物化 + Arc 内联 + 旋转去重的端到端行为
+        let mut match_patterns = HashMap::new();
+        let hits: RawHits = vec![
+            (0, 12, "AT".to_string()),
+            (1, 13, "TA".to_string()), // 同周期旋转冗余，应被丢弃
+            (20, 32, "AT".to_string()),
+        ];
+        let res: Region2Motif<Arc<String>> = finalize_hits(hits, &mut match_patterns, false);
+        let mut kept: Vec<_> = res.iter().map(|(&(s, e), p)| (s, e, p.to_string())).collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![
+                (0, 12, "(AT)6".to_string()),
+                (20, 32, "(AT)6".to_string()),
+            ]
+        );
+
+        // 内联缓存：相同 pattern 的 Arc 指针共享
+        let v1 = res.get(&(0, 12)).unwrap();
+        let v2 = res.get(&(20, 32)).unwrap();
+        assert!(Arc::as_ptr(v1) == Arc::as_ptr(v2));
+    }
+
+    #[test]
+    #[should_panic(expected = "same-span")]
+    fn test_finalize_hits_rejects_same_span_different_motif() {
+        // 破坏 primitive 前置：同区间不同 motif 的碰撞应由写入不变量捕获
+        // （ATAT 是 AT 的串联重复，正常路径下 primitive 过滤已排除）
+        let mut match_patterns: HashMap<String, Arc<String>> = HashMap::new();
+        let hits: RawHits = vec![(0, 16, "AT".to_string()), (0, 16, "ATAT".to_string())];
+        let _ = finalize_hits(hits, &mut match_patterns, false);
     }
 }
