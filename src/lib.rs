@@ -8,6 +8,7 @@ pub mod region;
 
 // 对外公共 API（re-export，调用方无需关心具体模块划分）
 pub use finder::{all_seq_hp_tr_finder, hp_tr_finder, single_seq_hp_tr_finder};
+pub use kmer::{all_seq_kmer_finder, single_seq_kmer_finder, KmerSpec};
 pub use motif::{is_primitive_motif, simplify_motif, UnitAndRepeats};
 pub use region::{expand_regions, merge_region, Pos2Regions, Region2Motif};
 
