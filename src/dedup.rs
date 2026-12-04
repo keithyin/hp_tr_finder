@@ -1,14 +1,9 @@
 //! 命中冗余去重：旋转冗余去重（同周期起点错位 < 周期）与嵌套冗余去重
 //! （完全包含时按拷贝数裁决），正则与 kmer 两条查找路径共用。
 
-use std::{borrow::Borrow, collections::HashMap, fmt::Debug};
+use std::{collections::HashMap, sync::Arc};
 
-use crate::region::Region2Motif;
-
-/// `(motif)N` 中的 motif 部分；DNA motif 不含括号。
-fn pattern_motif(pat: &str) -> &str {
-    &pat[pat.find('(').unwrap() + 1..pat.rfind(')').unwrap()]
-}
+use crate::region::{Region2Motif, pattern_motif};
 
 /// tr-finder v2 旋转冗余去重：同周期 p 内，起点错位量 shift ∈ [0, p-1] 的命中
 /// 视为同一 TR 的循环旋转冗余（如 (AT) 6-15 与 (TA) 7-16），保留起点最靠左的
@@ -26,15 +21,14 @@ fn pattern_motif(pat: &str) -> &str {
 ///
 /// 前置条件：motif 均 primitive（motif 长度 = 最小周期，由 generate_motifs /
 /// simplify_motif 保证），min_repeats ≥ 2。
-pub(crate) fn dedup_rotation_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
-where
-    Pat: From<String> + Clone + Borrow<String> + Debug,
-{
+pub(crate) fn dedup_rotation_hits(
+    region2motif: Region2Motif<Arc<String>>,
+) -> Region2Motif<Arc<String>> {
     let mut hits: Vec<_> = region2motif
         .value
         .into_iter()
         .map(|((start, end), pat)| {
-            let period = pattern_motif(pat.borrow()).len();
+            let period = pattern_motif(&pat).len();
             (start, end, period, pat)
         })
         .collect();
@@ -78,15 +72,14 @@ where
 /// 命中区间作为 HashMap key 天然唯一，包含关系必为严格包含；完全嵌套判定
 /// 用几何包含（内层起点 ≥ 外层起点且内层终点 ≤ 外层终点），与
 /// `dedup_rotation_hits` 的旋转判定互不影响（本函数在其之后运行）。
-pub(crate) fn dedup_nested_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
-where
-    Pat: From<String> + Clone + Borrow<String> + Debug,
-{
+pub(crate) fn dedup_nested_hits(
+    region2motif: Region2Motif<Arc<String>>,
+) -> Region2Motif<Arc<String>> {
     let hits: Vec<_> = region2motif
         .value
         .into_iter()
         .map(|((start, end), pat)| {
-            let period = pattern_motif(pat.borrow()).len();
+            let period = pattern_motif(&pat).len();
             let copies = (end - start) / period;
             (start, end, copies, pat)
         })

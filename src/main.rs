@@ -1,7 +1,7 @@
 use clap::{Parser, ValueEnum};
 use hp_tr_finder::{
-    Algorithm as ApiAlgorithm, FinderSpec, Region2Motif, TrFinderSeqs, create_finder,
-    expand_regions, merge_region,
+    Algorithm as ApiAlgorithm, FinderSpec, Region2Motif, TrFinderSeqs, create_finder, expand_one,
+    expand_regions, merge_regions, pattern_motif,
 };
 use noodles_fasta as fasta;
 use std::{
@@ -143,16 +143,17 @@ impl Cli {
 }
 
 /// 解析 CLI 规格参数为统一的 `FinderSpec`：字符串解析、motif 化简
-/// （GTGT-3 == GT-6）与基础校验均在库层 `FinderSpec::from_*` 完成；
+/// （GTGT-3 == GT-6）、基础校验与 dedup_nested 开关均在库层完成；
 /// kmer unit 1-6 上限与 regex 正则合法性由 `create_finder` 按算法校验。
 fn build_spec(cli: &Cli) -> Result<FinderSpec, String> {
-    if let Some(spec) = &cli.unit_and_min_repeats {
-        FinderSpec::from_unit_spec(spec)
+    let spec = if let Some(spec) = &cli.unit_and_min_repeats {
+        FinderSpec::from_unit_spec(spec).map_err(|e| e.to_string())?
     } else if let Some(spec) = &cli.motif_and_min_repeats {
-        FinderSpec::from_motif_spec(spec)
+        FinderSpec::from_motif_spec(spec).map_err(|e| e.to_string())?
     } else {
-        Err("must specify --unitAndRepeats or --motifAndRepeats".to_string())
-    }
+        return Err("must specify --unitAndRepeats or --motifAndRepeats".to_string());
+    };
+    Ok(spec.dedup_nested(cli.dedup_nested))
 }
 
 /// Parse a FASTA file into (id, seq) records in file order via noodles-fasta.
@@ -219,7 +220,7 @@ fn tr_finder(cli: &Cli) -> Result<(), Box<dyn Error>> {
     )
     .map_err(|e| -> Box<dyn Error> { e.into() })?;
 
-    let res: HashMap<String, Region2Motif<Arc<String>>> = finder.find_seqs(&seqs, cli.dedup_nested);
+    let res: HashMap<String, Region2Motif<Arc<String>>> = finder.find_seqs(&seqs);
 
     let cmd_line = std::env::args().collect::<Vec<_>>().join(" ");
     let mut writer = BufWriter::new(File::create(cli.get_oup_filepath())?);
@@ -237,8 +238,7 @@ fn tr_finder(cli: &Cli) -> Result<(), Box<dyn Error>> {
 
                 for (&(start, end), pattern) in annotations {
                     // pattern is `(motif)N`; DNA motifs never contain parentheses.
-                    let motif =
-                        &pattern[pattern.find('(').unwrap() + 1..pattern.rfind(')').unwrap()];
+                    let motif = pattern_motif(pattern);
                     let copies = (end - start) / motif.len();
                     writeln!(
                         &mut writer,
@@ -260,11 +260,10 @@ fn tr_finder(cli: &Cli) -> Result<(), Box<dyn Error>> {
                 } else {
                     for region in &mut regions {
                         let (left, right) = extend_amounts(cli, region.1 - region.0);
-                        region.0 = region.0.saturating_sub(left).min(seq.len());
-                        region.1 = (region.1 + right).min(seq.len());
+                        *region = expand_one(*region, left, right, seq.len());
                     }
                 }
-                let regions = merge_region(&mut regions);
+                let regions = merge_regions(regions);
 
                 for (start, end) in regions {
                     writeln!(
@@ -294,7 +293,7 @@ fn main() {
 mod tests {
     use super::{Algorithm, Cli, Scenario, build_spec};
     use clap::Parser;
-    use hp_tr_finder::{Algorithm as ApiAlgorithm, FinderSpec, create_finder};
+    use hp_tr_finder::{Algorithm as ApiAlgorithm, SpecMode, create_finder};
 
     /// Construct a Cli from an argv slice (program name + args).
     fn cli_from(args: &[&str]) -> Cli {
@@ -535,18 +534,32 @@ mod tests {
         let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3"]);
         assert!(matches!(cli.algorithm, Algorithm::Kmer));
 
-        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3", "--algorithm", "regex"]);
+        let cli = cli_from(&[
+            "ref",
+            "t.fa",
+            "--unitAndRepeats",
+            "1-3",
+            "--algorithm",
+            "regex",
+        ]);
         assert!(matches!(cli.algorithm, Algorithm::Regex));
 
-        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3", "--algorithm", "kmer"]);
+        let cli = cli_from(&[
+            "ref",
+            "t.fa",
+            "--unitAndRepeats",
+            "1-3",
+            "--algorithm",
+            "kmer",
+        ]);
         assert!(matches!(cli.algorithm, Algorithm::Kmer));
     }
 
     #[test]
     fn unit_spec_builds_units() {
         let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,2-2,6-4"]);
-        match build_spec(&cli).unwrap() {
-            FinderSpec::Units(units) => assert_eq!(units, vec![(1, 3), (2, 2), (6, 4)]),
+        match build_spec(&cli).unwrap().mode().clone() {
+            SpecMode::Units(units) => assert_eq!(units, vec![(1, 3), (2, 2), (6, 4)]),
             other => panic!("expected Units, got {other:?}"),
         }
     }
@@ -558,7 +571,7 @@ mod tests {
         let spec = build_spec(&cli).unwrap();
         let err = create_finder(ApiAlgorithm::Kmer, spec.clone()).unwrap_err();
         assert!(
-            err.contains("unit 1-6") && err.contains("--algorithm regex"),
+            err.to_string().contains("unit 1-6") && err.to_string().contains("--algorithm regex"),
             "unexpected error: {err}"
         );
         assert!(create_finder(ApiAlgorithm::Regex, spec).is_ok());
@@ -567,14 +580,11 @@ mod tests {
     #[test]
     fn motif_spec_simplifies() {
         let cli = cli_from(&["ref", "t.fa", "--motifAndRepeats", "GTGT-3,AT-2"]);
-        match build_spec(&cli).unwrap() {
-            FinderSpec::Motifs(mut motifs) => {
+        match build_spec(&cli).unwrap().mode().clone() {
+            SpecMode::Motifs(mut motifs) => {
                 motifs.sort();
                 // GTGT-3 化简为 GT-6；AT 保持 AT-2
-                assert_eq!(
-                    motifs,
-                    vec![("AT".to_string(), 2), ("GT".to_string(), 6)]
-                );
+                assert_eq!(motifs, vec![("AT".to_string(), 2), ("GT".to_string(), 6)]);
             }
             other => panic!("expected Motifs, got {other:?}"),
         }
@@ -608,34 +618,58 @@ mod tests {
         // (GAAA)4 + 嵌套同聚物：开/关 --dedupNested 均一致
         let seq = "GAAAGAAAGAAAGAAA";
         assert_kmer_regex_agree(seq, "ref", &["--unitAndRepeats", "1-3,4-3"]);
-        assert_kmer_regex_agree(seq, "ref", &["--unitAndRepeats", "1-3,4-3", "--dedupNested"]);
+        assert_kmer_regex_agree(
+            seq,
+            "ref",
+            &["--unitAndRepeats", "1-3,4-3", "--dedupNested"],
+        );
     }
 
     #[test]
     fn kmer_regex_agree_on_adjacent_and_n() {
         // 相邻同聚物链 + 含 N 断链序列
-        let seq = format!("{}{}{}NNNN{}{}", "A".repeat(6), "C".repeat(10), "T".repeat(5), "GT".repeat(4), "AC".repeat(5));
+        let seq = format!(
+            "{}{}{}NNNN{}{}",
+            "A".repeat(6),
+            "C".repeat(10),
+            "T".repeat(5),
+            "GT".repeat(4),
+            "AC".repeat(5)
+        );
         assert_kmer_regex_agree(&seq, "ref", &["--unitAndRepeats", "1-3,2-3,3-3"]);
     }
 
     #[test]
     fn kmer_regex_agree_on_motif_mode() {
         // motif 模式（含非最简 motif 化简）两算法一致
-        assert_kmer_regex_agree("NNNNNNNNNNGTGTGTGTGTGT", "ref", &[
-            "--motifAndRepeats", "GTGT-3",
-        ]);
-        assert_kmer_regex_agree("ACGTACGTACGTAAACGT", "ref", &[
-            "--motifAndRepeats", "ATG-2,A-3",
-        ]);
+        assert_kmer_regex_agree(
+            "NNNNNNNNNNGTGTGTGTGTGT",
+            "ref",
+            &["--motifAndRepeats", "GTGT-3"],
+        );
+        assert_kmer_regex_agree(
+            "ACGTACGTACGTAAACGT",
+            "ref",
+            &["--motifAndRepeats", "ATG-2,A-3"],
+        );
     }
 
     #[test]
     fn kmer_regex_agree_on_called_scenario() {
         // called 场景扩区 + 合并行为一致
         let seq = "ACGTACGTAAATGATGATGATGATGATGNNNNNNTGCATGCATGCATGCATGCA";
-        assert_kmer_regex_agree(seq, "called", &[
-            "--unitAndRepeats", "2-5,3-4,4-4", "--extLeft", "3", "--extRight", "3",
-        ]);
+        assert_kmer_regex_agree(
+            seq,
+            "called",
+            &[
+                "--unitAndRepeats",
+                "2-5,3-4,4-4",
+                "--extLeft",
+                "3",
+                "--extRight",
+                "3",
+            ],
+        );
     }
 
     #[test]

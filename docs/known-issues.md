@@ -3,7 +3,7 @@
 - **状态**：问题一已修复（0.6.0，`--dedupNested` 启用，默认关闭）；问题二未修复
 - **发现日期**：2026-11-20
 - **发现版本**：[0.5.0]（commit `034a1c2`）
-- **影响场景**：仅 `ref`（`called` 场景的区间会经 `merge_region` 合并，不受此问题影响）
+- **影响场景**：仅 `ref`（`called` 场景的区间会经 `merge_regions` 合并，不受此问题影响）
 - **坐标约定**：本文所有坐标均与 GFF 输出一致——第 4 列 start 为 1-based，第 5 列 end 为 0-based（沿用 tr-finder 风格）
 
 ## 现象总览
@@ -74,9 +74,10 @@ STR33-5  .  .  100 102  .  .  .  Note=(A)3,AAA
 
 ## 修复说明（0.6.0）
 
-**启用方式**：默认关闭，CLI 加 `--dedupNested` 启用；lib 侧
-`all_seq_hp_tr_finder` / `single_seq_hp_tr_finder` 增加尾参 `dedup_nested: bool`。
-实现位于 `dedup_rotation_hits` 之后的 `dedup_nested_hits`（src/lib.rs），
+**启用方式**：默认关闭，CLI 加 `--dedupNested` 启用；lib 侧经
+`FinderSpec::dedup_nested(true)`（构建时属性）设置（0.6.0–0.7.0 为
+`all_seq_hp_tr_finder` 等旧入口的尾参，已随统一接口重构移除）。
+实现位于 `dedup_rotation_hits` 之后的 `dedup_nested_hits`（src/dedup.rs），
 unit / motif 两种模式与 ref / called 两个 scenario 共用同一 pipeline。
 
 **裁决规则**：对每个包含对（外层 ⊃ 内层），比较拷贝数
@@ -98,7 +99,7 @@ motif 非最简），故逐对独立标记不会产生裁决冲突。
   `(A)3`/`(C)3`/`(G)3`，按 10 个位点的分布与本文表格逐一吻合；外层 TR 全部保留；
 - 问题二不受影响：`(C)5`∩`(CCCT)3`、`(GGGT)3`∩`(GT)6` 等边界共享重叠原样保留；
 - called 场景加 flag 输出亦与 0.5.0 一致（被删内层完全包含于保留外层，
-  `merge_region` 合并结果不变）。
+  `merge_regions` 合并结果不变）。
 
 ## 问题二：边界共享型部分重叠（未修复）
 
@@ -182,12 +183,12 @@ STR-109-2  .  .  268 270  .  .  .  Note=(C)3,CCC               ← 完全嵌套
 
 ## 为什么 0.5.0 的去重没有消除它们
 
-`dedup_rotation_hits`（src/lib.rs:225）只消除**同周期旋转冗余**：
+`dedup_rotation_hits`（src/dedup.rs）只消除**同周期旋转冗余**：
 同周期 p 的命中，起点错位 shift < p 视为同一 TR 的循环旋转（如 `(AT)6` 与
 `(TA)7`），保留最靠左的一条。上述两类都在其保留规则之内：
 
 1. **嵌套**是跨周期命中（周期 4 ⊃ 周期 1）。设计上有意保留跨周期重叠
-   （src/lib.rs:209–214 注释："跨周期重叠（如 (AT) 与 (ATG)）是真实的不同注释"），
+   （`dedup_rotation_hits` 文档注释："跨周期重叠（如 (AT) 与 (ATG)）是真实的不同注释"），
    由 `test_dedup_cross_period_overlap_kept` 覆盖。该设计对
    `(AT)`/`(ATG)` 这类**不同 motif 的真实不同注释**是对的，
    但没有考虑到"内层命中是外层 motif 内部同聚物"这种**派生冗余**。

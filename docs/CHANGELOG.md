@@ -7,24 +7,39 @@
 
 ### Added
 
-- 新增统一查找接口层 `src/api.rs`（推荐入口，旧 API 保留并存）：
+- 新增统一查找接口层 `src/api.rs`（唯一推荐入口）：
   - `FinderSpec`：统一规格，`from_unit_spec`（如 `1-3,2-3`）/
     `from_motif_spec`（如 `A-3,AT-2`，含 motif 化简 `GTGT-3 == GT-6`）从
-    字符串解析并校验，解析逻辑由 CLI 层移入库中，库外用户可直接使用。
-  - `TrFinder` trait（`find_seq` 单序列）与 `TrFinderSeqs` 扩展 trait
-    （`find_seqs` 多序列），输出统一为 `Region2Motif<Arc<String>>`。
+    字符串解析并校验，解析逻辑由 CLI 层移入库中，库外用户可直接使用；
+    `dedup_nested`（嵌套去重开关）为构建时属性，经 `.dedup_nested(true)` 设置。
+  - `TrFinder` trait（`find_seq(&self, seq)` 单序列）与 `TrFinderSeqs` 扩展
+    trait（`find_seqs` 多序列），输出统一为 `Region2Motif<Arc<String>>`；
+    `(motif)N` 内联缓存为 finder 内部状态（`RefCell`），不再出现在签名中。
   - `KmerFinder` / `RegexFinder` 两个实现与 `create_finder(algorithm, spec)`
     工厂：按 `Algorithm::{Kmer, Regex}` 构建对应 finder，kmer 的 unit 1-6
-    上限与 regex 的正则合法性在该处按算法校验，错误信息语义不变。
+    上限与 regex 的正则合法性在该处按算法校验。
+  - 专用错误类型（thiserror）：`SpecParseError`（规格解析）与
+    `FinderBuildError`（算法构建），错误文案与旧版逐字一致。
 - `api.rs` 单元测试：规格解析/化简/校验、算法构建校验，及统一接口下
   kmer 与 regex 的等价性与去重行为测试。
+- `region.rs` 新增公共工具：`pattern_motif`（`(motif)N` 标注解析）与
+  `expand_one`（单区间扩区）。
 
-### Changed
+### Changed（破坏性）
 
-- CLI（`main.rs`）迁移到统一接口：删除 `parse_unit_spec` /
+- 删除旧独立入口 `all_seq_hp_tr_finder` / `single_seq_hp_tr_finder` /
+  `hp_tr_finder` / `all_seq_kmer_finder` / `single_seq_kmer_finder` 与类型
+  `KmerSpec` / `UnitAndRepeats`（含拼写修正 `build_finder_regrex`）；
+  kmer 路径直接消费 `FinderSpec`，多序列循环仅保留 `TrFinderSeqs::find_seqs`。
+- `finalize_hits` / `dedup_rotation_hits` / `dedup_nested_hits` 的 `Pat` 泛型
+  收敛为具体类型 `Arc<String>`；正则扫描收敛为 `regex_scan(&[HashMap<String,
+  Regex>], seq)`（`pub(crate)`）。
+- `merge_region` 更名 `merge_regions` 并改为消耗 `Vec<(usize, usize)>` 的
+  纯函数（in-out 签名移除）。
+- CLI（`main.rs`）迁移到统一接口与上述新签名：删除 `parse_unit_spec` /
   `parse_simplified_motif_spec` / `build_finder_regs` / `build_kmer_spec`，
-  改为 `build_spec` + `create_finder` 面向 trait 调用；CLI 行为与错误
-  信息保持不变，算法等价性端到端测试全部保留。
+  改为 `build_spec` + `create_finder` 面向 trait 调用；CLI 命令行行为、
+  错误信息与 GFF 输出保持不变，算法等价性端到端测试全部保留。
 
 ## [0.7.0] - 2026-12-04
 

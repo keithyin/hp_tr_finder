@@ -26,7 +26,7 @@ hp_tr_finder = "0.7.0"   # default features contain no CLI deps
 ### 统一查找接口（推荐）
 
 多种算法版本（kmer / regex）通过同一套 `FinderSpec` + `TrFinder` trait 使用，
-调用方无需感知各算法模块的签名差异：
+调用方无需感知各算法模块的差异：
 
 ```rust
 use hp_tr_finder::{Algorithm, FinderSpec, TrFinderSeqs, create_finder};
@@ -35,6 +35,7 @@ use std::collections::HashMap;
 // 从字符串规格构建（解析、motif 化简与校验在库内完成）
 let spec = FinderSpec::from_unit_spec("1-3,2-3,3-3,4-3")?;
 // 或 FinderSpec::from_motif_spec("A-3,AT-2")?
+// 嵌套去重开关为构建时属性：FinderSpec::from_unit_spec("1-3,4-3")?.dedup_nested(true)
 
 // 按算法构建 finder（kmer 的 unit 1-6 上限在此校验）
 let finder = create_finder(Algorithm::Kmer, spec)?;
@@ -43,13 +44,14 @@ let mut seqs = HashMap::new();
 seqs.insert("chr1".to_string(), "ACGTACGTAAACGT".to_string());
 
 // 多序列查找，输出 HashMap<seq, Region2Motif<Arc<String>>>
-let res = finder.find_seqs(&seqs, /* dedup_nested */ false);
+let res = finder.find_seqs(&seqs);
 ```
 
+`(motif)N` 内联缓存为 finder 内部状态，调用方无需管理。
 也可直接使用具体实现 `KmerFinder::new(spec)` / `RegexFinder::new(spec)`
-（或 `finder.find_seq(seq, &mut cache, dedup_nested)` 查找单条序列）。
-旧的独立入口（`all_seq_kmer_finder`、`all_seq_hp_tr_finder` 等）保持不变，
-新旧接口并存。
+（或 `finder.find_seq(seq)` 查找单条序列）。规格解析与 finder 构建的
+错误为专用类型 `SpecParseError` / `FinderBuildError`（thiserror），
+错误信息与 CLI 一致。
 
 ## Build from source
 

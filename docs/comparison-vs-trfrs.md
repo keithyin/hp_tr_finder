@@ -194,10 +194,10 @@
 |---|---|---|
 | 耗时（本数据集） | 0.015 s | 0.24 s（≈16×；50kb 级都无瓶颈） |
 | 内存模型 | 正则扫描，常数级 | DP 矩阵 ~604 B/碱基（本数据约 30 MB；`--str` 也不降扫描量，百万碱基级需数百 MB） |
-| 依赖 | regex + intervaltree + clap + noodles-fasta | clap + thiserror + libc（单二进制） |
+| 依赖 | regex + intervaltree + thiserror（CLI 另需 clap + noodles-fasta） | clap + thiserror + libc（单二进制） |
 | 许可证 | MIT | AGPL-3.0-or-later（继承 TRF） |
 | 质量保障 | 单元 + CLI 端到端测试；known-issues.md 记录已知冗余 | 与 C 参考实现逐字节回归测试、库 API 测试、`scripts/ssr_check.py` 独立参考实现校验 |
-| 库 API | `all_seq_hp_tr_finder` / `single_seq_hp_tr_finder` | `TrfFinder::find`，`Send + Sync` 可复用 |
+| 库 API | `TrFinderSeqs::find_seqs` / `TrFinder::find_seq`（统一 `FinderSpec` 入口） | `TrfFinder::find`，`Send + Sync` 可复用 |
 
 ---
 

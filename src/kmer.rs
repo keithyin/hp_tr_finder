@@ -7,22 +7,12 @@
 //! 约定：
 //! - 仅匹配大写 ACGT（与正则路径的字符级匹配语义一致，N/小写天然断链）；
 //! - 仅处理 primitive k-mer（复用 `is_primitive_motif`，镜像正则路径的
-//!   `generate_motifs` 过滤），避免 ATAT 等 4-mer 与 2-mer 重复报告；
+//!   motif 枚举过滤），避免 ATAT 等 4-mer 与 2-mer 重复报告；
 //! - 产出裸 candidate（`(start, end, motif)`）后交给 `finder::finalize_hits`
 //!   统一物化（`(motif)N` 标注 + 内联缓存）并复用 `dedup` 模块的旋转/嵌套
 //!   去重管线，与正则路径同构，输出零改动。
 
-use std::{collections::HashMap, hash::Hash, sync::Arc};
-
-use crate::{finalize_hits, is_primitive_motif, Region2Motif};
-
-/// k-mer 查找规格：unit 模式为 (k, min_repeats) 列表（k 限 1..=6）；
-/// motif 模式为化简后的 (motif, min_repeats) 列表。
-#[derive(Debug)]
-pub enum KmerSpec {
-    Units(Vec<(u8, u8)>),
-    Motifs(Vec<(String, usize)>),
-}
+use crate::motif::is_primitive_motif;
 
 /// unit 模式支持的最大 k
 pub const MAX_UNIT: u8 = 6;
@@ -80,7 +70,7 @@ fn chain_hits(positions: &[u32], k: usize, min_repeats: usize) -> Vec<(usize, us
 
 /// unit 模式命中提取：对每个 k 一次线性扫描，滚动 base-4 编码并按 k-mer 码
 /// 分桶收集结束位置，随后仅对 primitive k-mer 做链式判定。
-fn unit_hits(seq: &str, units: &[(u8, u8)]) -> Vec<(usize, usize, String)> {
+pub(crate) fn unit_hits(seq: &str, units: &[(u8, u8)]) -> Vec<(usize, usize, String)> {
     let bytes = seq.as_bytes();
     let n = bytes.len();
     let mut hits = Vec::new();
@@ -131,7 +121,7 @@ fn unit_hits(seq: &str, units: &[(u8, u8)]) -> Vec<(usize, usize, String)> {
 /// motif 模式命中提取：对每个指定 motif 直接逐窗口精确比较收集结束位置
 /// （不做 base-4 全编码），共用链式判定。motif 长度不限（1-6 限制仅作用于
 /// unit 模式）。
-fn motif_hits(seq: &str, motifs: &[(String, usize)]) -> Vec<(usize, usize, String)> {
+pub(crate) fn motif_hits(seq: &str, motifs: &[(String, usize)]) -> Vec<(usize, usize, String)> {
     let bytes = seq.as_bytes();
     let n = bytes.len();
     let mut hits = Vec::new();
@@ -156,46 +146,10 @@ fn motif_hits(seq: &str, motifs: &[(String, usize)]) -> Vec<(usize, usize, Strin
     hits
 }
 
-/// 单条序列 k-mer 查找：扫描层产出裸 candidate，交给 `finalize_hits`
-/// 统一物化（`(motif)N` 标注 + match_patterns 内联缓存）并去重，
-/// 与正则路径管线同构。
-pub fn single_seq_kmer_finder(
-    spec: &KmerSpec,
-    match_patterns: &mut HashMap<String, Arc<String>>,
-    seq: &str,
-    dedup_nested: bool,
-) -> Region2Motif<Arc<String>> {
-    let hits = match spec {
-        KmerSpec::Units(units) => unit_hits(seq, units),
-        KmerSpec::Motifs(motifs) => motif_hits(seq, motifs),
-    };
-
-    finalize_hits(hits, match_patterns, dedup_nested)
-}
-
-/// 多条序列 k-mer 查找，签名与 `all_seq_hp_tr_finder` 对齐。
-pub fn all_seq_kmer_finder<SeqK, SeqV>(
-    spec: &KmerSpec,
-    seqs: &HashMap<SeqK, SeqV>,
-    dedup_nested: bool,
-) -> HashMap<SeqK, Region2Motif<Arc<String>>>
-where
-    SeqK: Clone + Eq + Hash,
-    SeqV: std::borrow::Borrow<String>,
-{
-    let mut match_patterns = HashMap::new();
-    seqs.iter()
-        .map(|(seq_name, seq)| {
-            let region2motif =
-                single_seq_kmer_finder(spec, &mut match_patterns, seq.borrow(), dedup_nested);
-            (seq_name.clone(), region2motif)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{FinderSpec, KmerFinder, TrFinder};
 
     #[test]
     fn test_base_code_and_decode() {
@@ -332,26 +286,23 @@ mod tests {
     }
 
     #[test]
-    fn test_single_seq_kmer_finder_pipeline() {
+    fn test_kmer_finder_pipeline() {
         // 与 finder 模块的正则管线场景对齐：纯 AT 旋转去重后只留一条
-        let spec = KmerSpec::Units(vec![(2, 3)]);
-        let mut match_patterns = HashMap::new();
-        let res = single_seq_kmer_finder(&spec, &mut match_patterns, &"AT".repeat(23), false);
-        assert_eq!(
-            res.value.get(&(0, 46)).map(|s| s.as_str()),
-            Some("(AT)23")
-        );
+        let finder = KmerFinder::new(FinderSpec::from_unit_spec("2-3").unwrap()).unwrap();
+        let res = finder.find_seq(&"AT".repeat(23));
+        assert_eq!(res.value.get(&(0, 46)).map(|s| s.as_str()), Some("(AT)23"));
 
         // GAAA + 嵌套同聚物：dedup_nested 开关行为
-        let spec = KmerSpec::Units(vec![(1, 3), (4, 3)]);
-        let mut match_patterns = HashMap::new();
-        let res = single_seq_kmer_finder(&spec, &mut match_patterns, "GAAAGAAAGAAAGAAA", false);
-        assert_eq!(res.value.len(), 5);
+        let spec = FinderSpec::from_unit_spec("1-3,4-3").unwrap();
+        let off = KmerFinder::new(spec.clone()).unwrap();
+        assert_eq!(off.find_seq("GAAAGAAAGAAAGAAA").value.len(), 5);
 
-        let mut match_patterns = HashMap::new();
-        let res = single_seq_kmer_finder(&spec, &mut match_patterns, "GAAAGAAAGAAAGAAA", true);
+        let on = KmerFinder::new(spec.dedup_nested(true)).unwrap();
         assert_eq!(
-            res.value.get(&(0, 16)).map(|s| s.as_str()),
+            on.find_seq("GAAAGAAAGAAAGAAA")
+                .value
+                .get(&(0, 16))
+                .map(|s| s.as_str()),
             Some("(GAAA)4")
         );
     }
@@ -359,9 +310,8 @@ mod tests {
     #[test]
     fn test_motif_mode_pipeline_with_rotation_dedup() {
         // TATATATATATAT：TA 六个拷贝 [0,12)，AT 旋转 [1,13)，去重留最左的 (TA)6
-        let spec = KmerSpec::Motifs(vec![("AT".to_string(), 3), ("TA".to_string(), 3)]);
-        let mut match_patterns = HashMap::new();
-        let res = single_seq_kmer_finder(&spec, &mut match_patterns, "TATATATATATAT", false);
+        let finder = KmerFinder::new(FinderSpec::from_motif_spec("AT-3,TA-3").unwrap()).unwrap();
+        let res = finder.find_seq("TATATATATATAT");
         assert_eq!(res.value.len(), 1);
         assert_eq!(res.value.get(&(0, 12)).map(|s| s.as_str()), Some("(TA)6"));
     }

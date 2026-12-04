@@ -1,38 +1,11 @@
-//! Motif 生成与化简：枚举最简（primitive）motif、构建查找正则，
-//! 以及 motif 的最简形式化简工具。
-
-use regex::Regex;
-use std::collections::HashMap;
+//! Motif 生成与化简：枚举最简（primitive）motif（供 regex 路径构建
+//! 正则映射），以及 motif 的最简形式化简工具。
 
 static BASES: [u8; 4] = *b"ACGT";
 
-pub struct UnitAndRepeats {
-    unit_size: u8,
-    min_repeats: u8,
-}
-
-impl UnitAndRepeats {
-    pub fn new(unit_size: u8, min_repeats: u8) -> Self {
-        Self {
-            unit_size,
-            min_repeats,
-        }
-    }
-
-    pub fn build_finder_regrex(&self) -> HashMap<String, Regex> {
-        let motifs = generate_motifs(self.unit_size);
-        motifs
-            .into_iter()
-            .map(|motif| {
-                let regex_str = format!("({}){{{},}}", motif, self.min_repeats);
-                let reg = Regex::new(&regex_str).unwrap();
-                (motif, reg)
-            })
-            .collect()
-    }
-}
-
-fn generate_motifs(unit_size: u8) -> Vec<String> {
+/// 枚举长度为 unit_size 的全部最简（primitive）motif，供 regex 路径构建
+/// 正则映射（primitive 过滤镜像 kmer 路径的 `is_primitive_motif` 判定）。
+pub(crate) fn generate_motifs(unit_size: u8) -> Vec<String> {
     let mut tracer = vec![];
     let mut motifs = vec![];
     generate_motif_core(unit_size as usize, &mut tracer, &mut motifs);
@@ -134,12 +107,10 @@ mod tests {
         assert!(motifs.contains(&"AAAAT".to_string())); // 周期 3 不整除 5，仍是最简
         assert!(!motifs.contains(&"AAAAA".to_string())); // 同聚物被过滤
 
-        // 过滤后 unit 模式不再生成重复正则：GTGTGTGTGTGT 只被 (GT) 命中一次
-        let regs = UnitAndRepeats::new(2, 2).build_finder_regrex();
-        assert!(regs.contains_key("GT") && !regs.contains_key("GTGT"));
-        let hits: Vec<_> = regs["GT"].find_iter("GTGTGTGTGTGT").collect();
-        assert_eq!(hits.len(), 1);
-        assert_eq!((hits[0].start(), hits[0].end()), (0, 12));
+        // 过滤后 primitive 枚举不含任何重复：2-mer 全部两两不同
+        let motifs2 = generate_motifs(2);
+        let unique: std::collections::BTreeSet<_> = motifs2.iter().collect();
+        assert_eq!(unique.len(), motifs2.len());
     }
 
     #[test]
@@ -161,11 +132,5 @@ mod tests {
         assert_eq!(simplify_motif("ACGAC"), ("ACGAC".to_string(), 1)); // 周期不整除，保持原样
         // 空 motif 不得除零 panic（CLI 层会先拒绝）
         assert_eq!(simplify_motif(""), (String::new(), 1));
-    }
-
-    #[test]
-    fn test_unit_and_repeats() {
-        let unit_and_repeats = UnitAndRepeats::new(2, 2);
-        println!("{:?}", unit_and_repeats.build_finder_regrex());
     }
 }
