@@ -3,6 +3,29 @@
 本项目从 `0.5.0` 起记录变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- 新增统一查找接口层 `src/api.rs`（推荐入口，旧 API 保留并存）：
+  - `FinderSpec`：统一规格，`from_unit_spec`（如 `1-3,2-3`）/
+    `from_motif_spec`（如 `A-3,AT-2`，含 motif 化简 `GTGT-3 == GT-6`）从
+    字符串解析并校验，解析逻辑由 CLI 层移入库中，库外用户可直接使用。
+  - `TrFinder` trait（`find_seq` 单序列）与 `TrFinderSeqs` 扩展 trait
+    （`find_seqs` 多序列），输出统一为 `Region2Motif<Arc<String>>`。
+  - `KmerFinder` / `RegexFinder` 两个实现与 `create_finder(algorithm, spec)`
+    工厂：按 `Algorithm::{Kmer, Regex}` 构建对应 finder，kmer 的 unit 1-6
+    上限与 regex 的正则合法性在该处按算法校验，错误信息语义不变。
+- `api.rs` 单元测试：规格解析/化简/校验、算法构建校验，及统一接口下
+  kmer 与 regex 的等价性与去重行为测试。
+
+### Changed
+
+- CLI（`main.rs`）迁移到统一接口：删除 `parse_unit_spec` /
+  `parse_simplified_motif_spec` / `build_finder_regs` / `build_kmer_spec`，
+  改为 `build_spec` + `create_finder` 面向 trait 调用；CLI 行为与错误
+  信息保持不变，算法等价性端到端测试全部保留。
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

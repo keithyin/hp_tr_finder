@@ -1,10 +1,16 @@
 pub use intervaltree;
 
+pub mod api;
 pub mod dedup;
 pub mod finder;
 pub mod kmer;
 pub mod motif;
 pub mod region;
+
+// 统一查找接口（推荐入口）：FinderSpec 规格解析 + TrFinder trait + 工厂
+pub use api::{
+    TrFinder, TrFinderSeqs, create_finder, Algorithm, FinderSpec, KmerFinder, RegexFinder,
+};
 
 // 对外公共 API（re-export，调用方无需关心具体模块划分）
 pub use finder::{all_seq_hp_tr_finder, hp_tr_finder, single_seq_hp_tr_finder};
