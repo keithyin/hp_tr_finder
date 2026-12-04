@@ -1,4 +1,5 @@
 pub use intervaltree;
+pub mod kmer;
 use regex::Regex;
 use std::{
     borrow::Borrow,
@@ -221,7 +222,7 @@ fn pattern_motif(pat: &str) -> &str {
 ///
 /// 前置条件：motif 均 primitive（motif 长度 = 最小周期，由 generate_motifs /
 /// simplify_motif 保证），min_repeats ≥ 2。
-fn dedup_rotation_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
+pub(crate) fn dedup_rotation_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
 where
     Pat: From<String> + Clone + Borrow<String> + Debug,
 {
@@ -273,7 +274,7 @@ where
 /// 命中区间作为 HashMap key 天然唯一，包含关系必为严格包含；完全嵌套判定
 /// 用几何包含（内层起点 ≥ 外层起点且内层终点 ≤ 外层终点），与
 /// `dedup_rotation_hits` 的旋转判定互不影响（本函数在其之后运行）。
-fn dedup_nested_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
+pub(crate) fn dedup_nested_hits<Pat>(region2motif: Region2Motif<Pat>) -> Region2Motif<Pat>
 where
     Pat: From<String> + Clone + Borrow<String> + Debug,
 {
@@ -347,6 +348,26 @@ pub fn merge_region(regions: &mut [(usize, usize)]) -> Vec<(usize, usize)> {
     result
 }
 
+/// 将一条命中按 `(motif)N` 格式写入 match_patterns（内联缓存）与
+/// region2motif（同区间已存在时跳过）。正则与 kmer 两条查找路径共用。
+pub(crate) fn record_hit<Pat>(
+    region2motif: &mut Region2Motif<Pat>,
+    match_patterns: &mut HashMap<String, Pat>,
+    start: usize,
+    end: usize,
+    motif: &str,
+) where
+    Pat: From<String> + Clone + Debug,
+{
+    let match_pat = format!("({}){}", motif, (end - start) / motif.len());
+    let pat = match_patterns
+        .entry(match_pat.clone())
+        .or_insert_with(|| match_pat.clone().into());
+    if !region2motif.contains_key(&(start, end)) {
+        region2motif.insert((start, end), pat.clone());
+    }
+}
+
 pub fn hp_tr_finder<RegK, Pat>(
     regs: &HashMap<RegK, Regex>,
     seq: &str,
@@ -358,28 +379,7 @@ pub fn hp_tr_finder<RegK, Pat>(
 {
     for (motif, reg) in regs {
         for m in reg.find_iter(seq) {
-            let (s, e) = (m.start(), m.end());
-            let match_pat = format!("({}){}", motif.borrow(), (e - s) / motif.borrow().len());
-            if !match_patterns.contains_key(&match_pat) {
-                let m_pat_ = match_pat.clone();
-                match_patterns.insert(m_pat_, match_pat.clone().into());
-            }
-            let start_end = (m.start(), m.end());
-
-            //
-            if region2motif.contains_key(&start_end) {
-                continue;
-            }
-            // assert!(
-            //     !region2motif.contains_key(&start_end),
-            //     "duplicated start,end. {:?}, exists_pat: {:?}, new_pat:{}",
-            //     start_end, region2motif.get(&start_end).unwrap(), match_pat
-            // );
-
-            region2motif.insert(
-                (m.start(), m.end()),
-                match_patterns.get(&match_pat).unwrap().clone(),
-            );
+            record_hit(region2motif, match_patterns, m.start(), m.end(), motif.borrow());
         }
     }
 

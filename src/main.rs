@@ -3,6 +3,7 @@ use hp_tr_finder::{
     Region2Motif, UnitAndRepeats, all_seq_hp_tr_finder, expand_regions, merge_region,
     simplify_motif,
 };
+use hp_tr_finder::kmer::{all_seq_kmer_finder, KmerSpec, MAX_UNIT};
 use noodles_fasta as fasta;
 use regex::Regex;
 use std::{
@@ -19,6 +20,16 @@ enum Scenario {
     Called,
 }
 
+/// TR 查找算法：
+/// - kmer（默认）：k-mer 位置列表 + 链式判定（gap == k），O(6n) 线性扫描；
+///   unit 模式仅支持 1-6，motif 模式按指定 motif 直接扫描位置
+/// - regex：逐 motif 构建正则扫描，支持任意 unit 大小，用于结果对比
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum Algorithm {
+    Kmer,
+    Regex,
+}
+
 #[derive(Parser)]
 #[command(
     name = "hp_tr_finder",
@@ -27,15 +38,29 @@ enum Scenario {
     long_about = "\
 Given the fasta file and units_and_min_repeats setting, the program will output the tandem-repeats area in the fasta file.
 
-Algorithm overview: for each seq in the fasta file, do the following steps
-    1) generate regex for interested region. for example 1-2,2-2 will generate [ACGT]{2,} (AC){2,}, (AG){2,}, (AT){2,}, ... regexes.
-    2) for each seq in the fasta file, extract the regions that contains the regex pattern, then output the result.
+Algorithm overview (kmer, default): for each seq in the fasta file, do the following steps
+    1) for each unit size k (1-6), scan the sequence once, bucketing the end position of every k-mer occurrence;
+    2) within each k-mer's ascending end-position list, consecutive positions with gap == k form a repeat
+       chain; a chain of >= min_repeats units yields a pure-SSR hit (first_end - k, last_end);
+    3) dedup rotation-redundant and (optionally) nested hits, then output the result.
+
+Algorithm overview (regex, --algorithm regex): same pipeline, but steps 1-2 are replaced by per-motif
+regex scanning, e.g. 1-2,2-2 generates [ACGT]{2,} (AC){2,}, (AG){2,}, (AT){2,}, ... regexes.
 "
 )]
 struct Cli {
     /// which scenario the program runs on
     #[arg(help = "which scenario the program runs on")]
     scenario: Scenario,
+
+    /// TR finding algorithm: kmer (default, position-list based, unit 1-6) or regex
+    #[arg(
+        long = "algorithm",
+        value_enum,
+        default_value = "kmer",
+        help = "TR finding algorithm: kmer (default, position-list based, unit 1-6) or regex (fallback for comparison)"
+    )]
+    algorithm: Algorithm,
 
     /// input fasta file
     #[arg(help = "input fasta file")]
@@ -119,7 +144,62 @@ impl Cli {
     }
 }
 
-/// Build the regex maps used for detection.
+/// 解析 `--unitAndRepeats` 为 (unit, min_repeats) 列表（正则与 kmer 两条路径共用）。
+/// 校验格式与取值范围，unit 上限由各算法自行限定。
+fn parse_unit_spec(spec: &str) -> Result<Vec<(u8, u8)>, String> {
+    let mut units = Vec::new();
+    for item in spec.trim().split(',') {
+        let (unit, min_repeats) = item
+            .split_once('-')
+            .ok_or_else(|| format!("invalid unit-repeats spec: '{item}', expected N-N"))?;
+        let unit: u8 = unit
+            .parse()
+            .map_err(|_| format!("invalid unit size: '{unit}'"))?;
+        let min_repeats: u8 = min_repeats
+            .parse()
+            .map_err(|_| format!("invalid min repeats: '{min_repeats}'"))?;
+        if unit == 0 {
+            return Err(format!("unit size must be >= 1, got '{unit}'"));
+        }
+        if min_repeats == 0 {
+            // `(motif){0,}` 会匹配空串，产出无意义的零长度注释
+            return Err(format!("min repeats must be >= 1, got '{min_repeats}'"));
+        }
+        units.push((unit, min_repeats));
+    }
+    Ok(units)
+}
+
+/// 解析 `--motifAndRepeats`：将每个 motif 化简为最简（primitive）形式，
+/// min_repeats 按拷贝数等比放大（GTGT-3 == GT-6）；化简后重复的 motif
+/// 保留更严格的 min_repeats。返回化简后的 (motif, min_repeats) 列表
+/// （正则与 kmer 两条路径共用）。
+fn parse_simplified_motif_spec(spec: &str) -> Result<Vec<(String, usize)>, String> {
+    let mut simplified: HashMap<String, usize> = HashMap::new();
+    for item in spec.trim().split(',') {
+        let item = item.trim();
+        let (motif, min_repeats) = item
+            .split_once('-')
+            .ok_or_else(|| format!("invalid motif-repeats spec: '{item}', expected N-N"))?;
+        let min_repeats: usize = min_repeats
+            .parse()
+            .map_err(|_| format!("invalid min repeats: '{min_repeats}'"))?;
+        if motif.is_empty() {
+            // 例如 `--motifAndRepeats=-2`：split_once 把 '-' 当分隔符，motif 为空
+            return Err(format!("motif must not be empty, got spec '{item}'"));
+        }
+        if min_repeats == 0 {
+            // `(motif){0,}` 会匹配空串，产出无意义的零长度注释
+            return Err(format!("min repeats must be >= 1, got '{min_repeats}'"));
+        }
+        let (root, copy_num) = simplify_motif(motif);
+        let entry = simplified.entry(root).or_insert(0);
+        *entry = (*entry).max(min_repeats * copy_num);
+    }
+    Ok(simplified.into_iter().collect())
+}
+
+/// Build the regex maps used for detection (`--algorithm regex`).
 ///
 /// unit mode: one `HashMap<motif, Regex>` per unit size, via the lib's
 /// `UnitAndRepeats` (which enumerates primitive/non-degenerate motifs of that
@@ -130,53 +210,15 @@ impl Cli {
 /// `build_tr_finder_regex_through_modif_min_repeats`.
 fn build_finder_regs(cli: &Cli) -> Result<Vec<HashMap<String, Regex>>, String> {
     if let Some(spec) = &cli.unit_and_min_repeats {
-        let mut regs = Vec::new();
-        for item in spec.trim().split(',') {
-            let (unit, min_repeats) = item
-                .split_once('-')
-                .ok_or_else(|| format!("invalid unit-repeats spec: '{item}', expected N-N"))?;
-            let unit: u8 = unit
-                .parse()
-                .map_err(|_| format!("invalid unit size: '{unit}'"))?;
-            let min_repeats: u8 = min_repeats
-                .parse()
-                .map_err(|_| format!("invalid min repeats: '{min_repeats}'"))?;
-            if unit == 0 {
-                return Err(format!("unit size must be >= 1, got '{unit}'"));
-            }
-            if min_repeats == 0 {
-                // `(motif){0,}` 会匹配空串，产出无意义的零长度注释
-                return Err(format!("min repeats must be >= 1, got '{min_repeats}'"));
-            }
-            regs.push(UnitAndRepeats::new(unit, min_repeats).build_finder_regrex());
-        }
-        Ok(regs)
+        let units = parse_unit_spec(spec)?;
+        Ok(units
+            .into_iter()
+            .map(|(unit, min_repeats)| {
+                UnitAndRepeats::new(unit, min_repeats).build_finder_regrex()
+            })
+            .collect())
     } else if let Some(spec) = &cli.motif_and_min_repeats {
-        // 将每个 motif 化简为最简（primitive）形式，min_repeats 按拷贝数等比放大：
-        // 例如 GTGT-3 等价于 GT-6（同一段 ≥12bp 的 GT 串联重复）。
-        // 化简后出现重复 motif（如 GT-2 与 GTGT-3 都化简为 GT）时，保留更严格的 min_repeats。
-        let mut simplified: HashMap<String, usize> = HashMap::new();
-        for item in spec.trim().split(',') {
-            let item = item.trim();
-            let (motif, min_repeats) = item
-                .split_once('-')
-                .ok_or_else(|| format!("invalid motif-repeats spec: '{item}', expected N-N"))?;
-            let min_repeats: usize = min_repeats
-                .parse()
-                .map_err(|_| format!("invalid min repeats: '{min_repeats}'"))?;
-            if motif.is_empty() {
-                // 例如 `--motifAndRepeats=-2`：split_once 把 '-' 当分隔符，motif 为空
-                return Err(format!("motif must not be empty, got spec '{item}'"));
-            }
-            if min_repeats == 0 {
-                // `(motif){0,}` 会匹配空串，产出无意义的零长度注释
-                return Err(format!("min repeats must be >= 1, got '{min_repeats}'"));
-            }
-            let (root, copy_num) = simplify_motif(motif);
-            let entry = simplified.entry(root).or_insert(0);
-            *entry = (*entry).max(min_repeats * copy_num);
-        }
-
+        let simplified = parse_simplified_motif_spec(spec)?;
         let mut regs = HashMap::new();
         for (motif, min_repeats) in simplified {
             let regex_str = format!("({motif}){{{min_repeats},}}");
@@ -185,6 +227,29 @@ fn build_finder_regs(cli: &Cli) -> Result<Vec<HashMap<String, Regex>>, String> {
             regs.insert(motif, reg);
         }
         Ok(vec![regs])
+    } else {
+        Err("must specify --unitAndRepeats or --motifAndRepeats".to_string())
+    }
+}
+
+/// Build the k-mer spec used for detection (`--algorithm kmer`，默认)。
+///
+/// unit 模式：k-mer 算法按 unit 大小 k 分别处理，仅支持 k 1-6（超出时提示
+/// 使用 --algorithm regex）；motif 模式：化简后的 (motif, min_repeats) 直接
+/// 交给位置扫描，motif 长度不限。
+fn build_kmer_spec(cli: &Cli) -> Result<KmerSpec, String> {
+    if let Some(spec) = &cli.unit_and_min_repeats {
+        let units = parse_unit_spec(spec)?;
+        for (unit, _) in &units {
+            if *unit > MAX_UNIT {
+                return Err(format!(
+                    "kmer algorithm supports unit 1-{MAX_UNIT} only, got '{unit}'; use --algorithm regex for larger units"
+                ));
+            }
+        }
+        Ok(KmerSpec::Units(units))
+    } else if let Some(spec) = &cli.motif_and_min_repeats {
+        Ok(KmerSpec::Motifs(parse_simplified_motif_spec(spec)?))
     } else {
         Err("must specify --unitAndRepeats or --motifAndRepeats".to_string())
     }
@@ -243,10 +308,17 @@ fn tr_finder(cli: &Cli) -> Result<(), Box<dyn Error>> {
     // 输出按 FASTA 文件顺序（重复 id 已在解析时合并）。
     let records = parse_fasta(&cli.inp)?;
     let seqs: HashMap<String, String> = records.iter().cloned().collect();
-    let regs = build_finder_regs(cli).map_err(|e| -> Box<dyn Error> { e.into() })?;
 
-    let res: HashMap<String, Region2Motif<Arc<String>>> =
-        all_seq_hp_tr_finder(&regs, &seqs, cli.dedup_nested);
+    let res: HashMap<String, Region2Motif<Arc<String>>> = match cli.algorithm {
+        Algorithm::Kmer => {
+            let spec = build_kmer_spec(cli).map_err(|e| -> Box<dyn Error> { e.into() })?;
+            all_seq_kmer_finder(&spec, &seqs, cli.dedup_nested)
+        }
+        Algorithm::Regex => {
+            let regs = build_finder_regs(cli).map_err(|e| -> Box<dyn Error> { e.into() })?;
+            all_seq_hp_tr_finder(&regs, &seqs, cli.dedup_nested)
+        }
+    };
 
     let cmd_line = std::env::args().collect::<Vec<_>>().join(" ");
     let mut writer = BufWriter::new(File::create(cli.get_oup_filepath())?);
@@ -319,7 +391,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Scenario, build_finder_regs};
+    use super::{build_finder_regs, build_kmer_spec, Algorithm, Cli, KmerSpec, Scenario};
     use clap::Parser;
 
     /// Construct a Cli from an argv slice (program name + args).
@@ -530,9 +602,17 @@ mod tests {
     }
 
     /// 写一个临时 FASTA，跑完整 CLI 流程，返回去除 `#` 头后的 GFF 行。
+    /// 临时文件名带原子递增序号：测试并行运行时同 tag 的多次调用互不覆盖。
     fn run_on_seq(tmp_tag: &str, seq: &str, scenario: &str, args: &[&str]) -> Vec<String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let unique = SEQ.fetch_add(1, Ordering::Relaxed);
+
         let dir = std::env::temp_dir();
-        let stem = format!("hp_tr_finder_test_{}_{tmp_tag}", std::process::id());
+        let stem = format!(
+            "hp_tr_finder_test_{}_{unique}_{tmp_tag}",
+            std::process::id()
+        );
         let fa = dir.join(format!("{stem}.fa"));
         let out = dir.join(format!("{stem}.gff"));
         std::fs::write(&fa, format!(">t1\n{seq}\n")).unwrap();
@@ -680,5 +760,130 @@ mod tests {
             cli_from(&["called", "t.fa"]).scenario,
             Scenario::Called
         ));
+    }
+
+    #[test]
+    fn algorithm_defaults_to_kmer_and_parses() {
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3"]);
+        assert!(matches!(cli.algorithm, Algorithm::Kmer));
+
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3", "--algorithm", "regex"]);
+        assert!(matches!(cli.algorithm, Algorithm::Regex));
+
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3", "--algorithm", "kmer"]);
+        assert!(matches!(cli.algorithm, Algorithm::Kmer));
+    }
+
+    #[test]
+    fn kmer_spec_unit_mode_builds_units() {
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,2-2,6-4"]);
+        match build_kmer_spec(&cli).unwrap() {
+            KmerSpec::Units(units) => assert_eq!(units, vec![(1, 3), (2, 2), (6, 4)]),
+            other => panic!("expected Units, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kmer_spec_rejects_unit_above_six() {
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,7-2"]);
+        let err = build_kmer_spec(&cli).unwrap_err();
+        assert!(
+            err.contains("unit 1-6") && err.contains("--algorithm regex"),
+            "unexpected error: {err}"
+        );
+
+        // 同样的 spec 在 regex 算法下合法
+        let cli = cli_from(&[
+            "ref", "t.fa", "--unitAndRepeats", "7-2", "--algorithm", "regex",
+        ]);
+        assert_eq!(build_finder_regs(&cli).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn kmer_spec_motif_mode_simplifies() {
+        let cli = cli_from(&["ref", "t.fa", "--motifAndRepeats", "GTGT-3,AT-2"]);
+        match build_kmer_spec(&cli).unwrap() {
+            KmerSpec::Motifs(mut motifs) => {
+                motifs.sort();
+                // GTGT-3 化简为 GT-6；AT 保持 AT-2
+                assert_eq!(
+                    motifs,
+                    vec![("AT".to_string(), 2), ("GT".to_string(), 6)]
+                );
+            }
+            other => panic!("expected Motifs, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kmer_spec_missing_spec_is_an_error() {
+        let cli = cli_from(&["ref", "t.fa"]);
+        let err = build_kmer_spec(&cli).unwrap_err();
+        assert!(err.contains("must specify"), "unexpected error: {err}");
+    }
+
+    /// kmer 与 regex 两算法在同一序列、同一参数下输出必须一致。
+    fn assert_kmer_regex_agree(seq: &str, scenario: &str, args: &[&str]) {
+        let mut kmer_args = vec!["--algorithm", "kmer"];
+        kmer_args.extend_from_slice(args);
+        let kmer = run_on_seq("agree_kmer", seq, scenario, &kmer_args);
+
+        let mut regex_args = vec!["--algorithm", "regex"];
+        regex_args.extend_from_slice(args);
+        let regex = run_on_seq("agree_regex", seq, scenario, &regex_args);
+
+        assert_eq!(kmer, regex, "kmer vs regex mismatch on {seq}");
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_rotation() {
+        // (ATG)6 旋转去重后只留一条
+        assert_kmer_regex_agree(
+            "ACGTACGTAAATGATGATGATGATGATG",
+            "ref",
+            &["--unitAndRepeats", "2-5,3-4,4-4"],
+        );
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_nested_and_flag() {
+        // (GAAA)4 + 嵌套同聚物：开/关 --dedupNested 均一致
+        let seq = "GAAAGAAAGAAAGAAA";
+        assert_kmer_regex_agree(seq, "ref", &["--unitAndRepeats", "1-3,4-3"]);
+        assert_kmer_regex_agree(seq, "ref", &["--unitAndRepeats", "1-3,4-3", "--dedupNested"]);
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_adjacent_and_n() {
+        // 相邻同聚物链 + 含 N 断链序列
+        let seq = format!("{}{}{}NNNN{}{}", "A".repeat(6), "C".repeat(10), "T".repeat(5), "GT".repeat(4), "AC".repeat(5));
+        assert_kmer_regex_agree(&seq, "ref", &["--unitAndRepeats", "1-3,2-3,3-3"]);
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_motif_mode() {
+        // motif 模式（含非最简 motif 化简）两算法一致
+        assert_kmer_regex_agree("NNNNNNNNNNGTGTGTGTGTGT", "ref", &[
+            "--motifAndRepeats", "GTGT-3",
+        ]);
+        assert_kmer_regex_agree("ACGTACGTACGTAAACGT", "ref", &[
+            "--motifAndRepeats", "ATG-2,A-3",
+        ]);
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_called_scenario() {
+        // called 场景扩区 + 合并行为一致
+        let seq = "ACGTACGTAAATGATGATGATGATGATGNNNNNNTGCATGCATGCATGCATGCA";
+        assert_kmer_regex_agree(seq, "called", &[
+            "--unitAndRepeats", "2-5,3-4,4-4", "--extLeft", "3", "--extRight", "3",
+        ]);
+    }
+
+    #[test]
+    fn kmer_regex_agree_on_period_non_dividing_motif() {
+        // ACGAC（周期 3 不整除 5）纯串联：正则与链式判定均应命中
+        let seq = "ACGAC".repeat(3);
+        assert_kmer_regex_agree(&seq, "ref", &["--unitAndRepeats", "5-3"]);
     }
 }

@@ -3,6 +3,35 @@
 本项目从 `0.5.0` 起记录变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- 新增基于 k-mer 位置列表的查找算法，CLI 增加 `--algorithm kmer|regex`，
+  默认 `kmer`，可选 `regex` 回退到原正则实现对比结果。
+  - unit 模式：对每个 unit 大小 k（1-6）一次线性扫描 base-4 编码分桶收集
+    各 k-mer 的结束位置（升序）；同一 k-mer 列表中相邻结束位置差 `== k` 即
+    重复单元连续，链长 ≥ min_repeats 产出命中 `(first_end - k, last_end)`。
+    复杂度约 O(6n)，仅支持 unit 1-6（超出时报错提示用 `--algorithm regex`）。
+  - motif 模式：按化简后的指定 motif 直接扫描收集结束位置（不做全编码），
+    与 unit 模式共用链式判定，motif 长度不限。
+  - 仅处理 primitive k-mer（镜像正则路径的 motif 过滤）；仅匹配大写 ACGT，
+    N/小写天然断链，与正则字符级匹配语义一致。
+  - 命中写入 `(motif)N` 标注后复用既有旋转/嵌套去重管线，GFF 输出零改动。
+- 等价性保证：kmer 与 regex 在 unit 1-6 输出完全一致。为此 kmer 链式判定
+  实现了与正则 `find_iter` 一致的同 motif 非重叠语义（保留最左链，丢弃与其
+  重叠的后续链）。经 70 条真实 STR 序列（unit `1-2,2-2,3-2,4-2`，开/关
+  `--dedupNested`）逐条比对，两算法输出及与旧版 tr-finder 参考注释完全一致。
+- 新增 `src/kmer.rs` 模块（`KmerSpec` / `single_seq_kmer_finder` /
+  `all_seq_kmer_finder`）及链式判定、编码、等价性等单元与端到端测试。
+
+### Changed
+
+- `lib.rs` 命中写入逻辑抽取为共用 `record_hit`，正则与 kmer 两条路径复用；
+  `dedup_rotation_hits` / `dedup_nested_hits` 改为 `pub(crate)`。
+- `main.rs` 的 unit/motif spec 解析抽取为 `parse_unit_spec` /
+  `parse_simplified_motif_spec`，两种算法共用。
+
 ## [0.6.2] - 2026-11-22
 
 ### Changed

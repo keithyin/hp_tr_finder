@@ -238,3 +238,17 @@ cargo build --release
 为左闭右开区间），对每条序列内的注释按起点排序后做两两扫描，
 判定完全包含（`b.start >= a.start && b.end <= a.end`）与部分相交，
 并从 FASTA 中取对应片段核对序列。文中所有序列均已经过直接核对。
+
+## 附注：kmer 算法的同 motif 非重叠语义（0.7.0）
+
+0.7.0 新增的 k-mer 算法（`--algorithm kmer`，默认）在链式判定中显式对齐了
+正则路径的扫描语义：同一 motif 的链可能互相重叠（如 `TTCTTCTTTCTTCC` 中
+`TTCT` 同时存在链 `[349,357)` 与 `[356,364)`，二者共享 1 bp），正则
+`find_iter` 的非重叠扫描只报告最左的 `[349,357)`；kmer 路径保留最左链、
+丢弃与其重叠的后续链（`chain_hits`，src/kmer.rs），保证两算法输出完全一致。
+该重叠属于问题二"部分重叠"的自然延伸——被丢弃的链与保留链 shift=7 ≥ p=4，
+按旋转去重规则本应双保留，但对齐正则语义后与正则路径一致地只保留最左链。
+
+真实数据校验（2026-12-04，`/data1/ccs_data/str-optimization/re-rerun/reference/`
+下 70 条 STR 序列，unit `1-2,2-2,3-2,4-2`，开/关 `--dedupNested`）：kmer 与
+regex 输出逐条一致，且与目录内旧版 tr-finder 参考注释（坐标 + motif）完全一致。
