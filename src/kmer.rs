@@ -8,7 +8,7 @@
 //! - 仅匹配大写 ACGT（与正则路径的字符级匹配语义一致，N/小写天然断链）；
 //! - 仅处理 primitive k-mer（复用 `is_primitive_motif`，镜像正则路径的
 //!   `generate_motifs` 过滤），避免 ATAT 等 4-mer 与 2-mer 重复报告；
-//! - 命中写入 `(motif)N` 标注后复用 lib.rs 的旋转/嵌套去重管线，输出零改动。
+//! - 命中写入 `(motif)N` 标注后复用 `dedup` 模块的旋转/嵌套去重管线，输出零改动。
 
 use std::{collections::HashMap, hash::Hash, sync::Arc};
 
@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn test_single_seq_kmer_finder_pipeline() {
-        // 与 lib.rs 的正则管线场景对齐：纯 AT 旋转去重后只留一条
+        // 与 finder 模块的正则管线场景对齐：纯 AT 旋转去重后只留一条
         let spec = KmerSpec::Units(vec![(2, 3)]);
         let mut match_patterns = HashMap::new();
         let res = single_seq_kmer_finder(&spec, &mut match_patterns, &"AT".repeat(23), false);
