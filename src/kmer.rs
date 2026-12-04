@@ -17,7 +17,7 @@ use crate::motif::is_primitive_motif;
 /// unit 模式支持的最大 k
 pub const MAX_UNIT: u8 = 6;
 
-const BASE_CHARS: [u8; 4] = [b'A', b'C', b'G', b'T'];
+const BASE_CHARS: [u8; 4] = *b"ACGT";
 
 /// 大写 ACGT -> base-4 码；其余（N、小写、其他 IUPAC）一律非法，作为断链点
 fn base_code(b: u8) -> Option<u32> {
