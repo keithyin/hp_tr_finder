@@ -86,7 +86,10 @@ hp_tr_finder <ref|called> <input.fa> --unitAndRepeats 1-3,2-3,3-3,4-3 [--algorit
 - `regex`：逐 motif 构建正则扫描（如 `1-2,2-2` 生成 `(A){2,}`、`(AC){2,}`、…），
   支持任意 unit 大小，可用于与 kmer 结果对比验证。
 
-两种算法在 unit 1-6 范围内输出完全一致（等价性由单元测试与真实数据集校验覆盖）。
+两种算法在绝大多数位点上输出一致；已知差异：同一 motif 的链互相重叠时
+（如 `TTCTTTCTTCTTTCT` 中 `TTCT` 的 `[0,8)` 与 `[7,15)` 两条 `(TTCT)2`），
+kmer 按旋转去重语义双保留（shift ≥ 周期视为不同 TR），regex 的非重叠扫描
+只报最左一条（详见 `docs/known-issues.md` 附注）。
 
 ### 示例
 

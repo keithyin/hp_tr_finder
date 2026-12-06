@@ -44,11 +44,11 @@ fn decode_code(mut code: u32, k: usize) -> String {
 /// 链长 ≥ min_repeats 产出 (start, end) = (first_end - k, last_end)。
 /// copies = (end - start) / k == 链长，由调用方按 (motif)N 格式化。
 ///
-/// 非重叠语义：同一 motif 的链可能互相重叠（如 TTCTTCTTTCTTCC 中
-/// TTCT 的两条链 [349,357) 与 [356,364)），保留最左链、丢弃与其重叠的
-/// 后续链——镜像 regex `find_iter` 的非重叠扫描（上次匹配 [s,e) 后从 e
-/// 继续，起点 < e 的匹配不再产生）。跨 motif 的重叠不受影响，与正则路径
-/// 各 motif 独立扫描一致。
+/// 同一 motif 的链可能互相重叠（如 TTCTTCTTTCTTCC 中 TTCT 同时存在链
+/// [349,357) 与 [356,364)，共享 1 bp），全部保留：链间 shift ≥ p 按旋转
+/// 去重规则（dedup 模块）视为不同 TR 双保留，属问题二"部分重叠"范畴。
+/// 跨 motif 的重叠同理不受影响。注意与 regex 路径的差异：正则
+/// `find_iter` 非重叠扫描只报最左的 [349,357)，重叠位点两算法输出不同。
 fn chain_hits(positions: &[u32], k: usize, min_repeats: usize) -> Vec<(usize, usize)> {
     let mut hits = Vec::new();
     let mut run_start = 0usize;
@@ -56,11 +56,10 @@ fn chain_hits(positions: &[u32], k: usize, min_repeats: usize) -> Vec<(usize, us
         let broken = i == positions.len() || positions[i] - positions[i - 1] != k as u32;
         if broken {
             if i - run_start >= min_repeats {
-                let start = positions[run_start] as usize - k;
-                let end = positions[i - 1] as usize;
-                if hits.last().is_none_or(|&(_, last_end)| start >= last_end) {
-                    hits.push((start, end));
-                }
+                hits.push((
+                    positions[run_start] as usize - k,
+                    positions[i - 1] as usize,
+                ));
             }
             run_start = i;
         }
@@ -183,11 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn test_chain_hits_drops_overlapping_same_motif_chains() {
+    fn test_chain_hits_keeps_overlapping_same_motif_chains() {
         // TTCTTCTTTCTTCC（复现 STR29 真实形态）：TTCT 结束位置 353,357,360,364
-        // 形成两条重叠链 [349,357) 与 [356,364)，镜像正则非重叠扫描只留最左
+        // 形成两条重叠链 [349,357) 与 [356,364)（共享 1 bp，shift=7 ≥ p=4），
+        // 按旋转去重语义双保留（regex 非重叠扫描只报最左链，属已知算法差异）
         let positions = [353, 357, 360, 364];
-        assert_eq!(chain_hits(&positions, 4, 2), vec![(349, 357)]);
+        assert_eq!(
+            chain_hits(&positions, 4, 2),
+            vec![(349, 357), (356, 364)]
+        );
 
         // 相接（不重叠）的链都保留
         let positions = [2, 4, 6, 8];

@@ -3,6 +3,18 @@
 本项目从 `0.5.0` 起记录变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.0] - 2026-12-06
+
+### Changed
+
+- kmer 算法撤销 0.7.0 对正则非重叠语义的对齐（`chain_hits`，src/kmer.rs）：
+  同一 motif 的重叠链不再丢弃，全部产出，交由既有旋转/嵌套去重管线裁决
+  （链间 shift ≥ 周期视为不同 TR 双保留，见 docs/known-issues.md 问题二）。
+  已知算法差异：同 motif 链互相重叠的位点（最小复现 `TTCTTTCTTCTTTCT`，
+  unit `4-2`）kmer 报 `[0,8)` 与 `[7,15)` 两条 `(TTCT)2`，regex 的
+  `find_iter` 非重叠扫描只报最左的 `[0,8)`；不重叠位点两算法输出仍一致
+  （0.7.0 的 70 条真实数据校验结论在不重叠位点继续成立）。
+
 ## [0.10.0] - 2026-12-06
 
 ### Added
