@@ -36,6 +36,9 @@ use std::collections::HashMap;
 let spec = FinderSpec::from_unit_spec("1-3,2-3,3-3,4-3")?;
 // 或 FinderSpec::from_motif_spec("A-3,AT-2")?
 // 嵌套去重开关为构建时属性：FinderSpec::from_unit_spec("1-3,4-3")?.dedup_nested(true)
+// 返回坐标约定为构建时属性，默认 0-based 半开 [start, end)；
+// 可选 1-based 闭区间 [start, end]（TRF 风格）：
+// .coordinate_system(CoordinateSystem::OneBased)
 
 // 按算法构建 finder（kmer 的 unit 1-6 上限在此校验）
 let finder = create_finder(Algorithm::Kmer, spec)?;
@@ -52,6 +55,12 @@ let res = finder.find_seqs(&seqs);
 （或 `finder.find_seq(seq)` 查找单条序列）。规格解析与 finder 构建的
 错误为专用类型 `SpecParseError` / `FinderBuildError`（thiserror），
 错误信息与 CLI 一致。
+
+返回的 `Region2Motif` 中 `(start, end)` 键的约定由
+`FinderSpec::coordinate_system` 决定（默认 0-based 半开
+`[start, end)`，可选 1-based 闭区间 `[start, end]`），可用
+`Region2Motif::coordinate_system()` 查询、`into_coordinate_system`
+转换；`flatten` / `to_interval_search_tree` 会按约定解释键。
 
 ## Build from source
 

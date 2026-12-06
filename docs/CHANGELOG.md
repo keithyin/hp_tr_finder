@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- 返回坐标支持 0-based 与 1-based 两种约定：新增
+  `region::CoordinateSystem`（`ZeroBased`：0-based 半开 `[start, end)`
+  默认值；`OneBased`：1-based 闭区间 `[start, end]`，TRF 风格），
+  `Region2Motif` 携带坐标约定并提供 `coordinate_system()` 查询与
+  `into_coordinate_system` 转换（并补充 `Clone`）；`flatten` /
+  `to_interval_search_tree` 按约定解释键，两种约定覆盖相同的位置集合。
+  `FinderSpec` 新增构建时属性 `coordinate_system`（默认
+  `ZeroBased`，行为不变），`find_seq` / `find_seqs` 在去重管线末端
+  统一转换，kmer 与 regex 两种算法一致。
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

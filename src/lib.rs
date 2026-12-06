@@ -16,7 +16,8 @@ pub use api::{
 // 对外公共 API（re-export，调用方无需关心具体模块划分）
 pub use motif::{is_primitive_motif, simplify_motif};
 pub use region::{
-    Pos2Regions, Region2Motif, expand_one, expand_regions, merge_regions, pattern_motif,
+    CoordinateSystem, Pos2Regions, Region2Motif, expand_one, expand_regions, merge_regions,
+    pattern_motif,
 };
 
 // crate 内共享（正则与 kmer 两条查找路径共用的去重管线）

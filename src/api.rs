@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::{
     finder, kmer,
     motif::{generate_motifs, simplify_motif},
-    region::Region2Motif,
+    region::{CoordinateSystem, Region2Motif},
 };
 
 /// TR 查找算法。
@@ -69,11 +69,13 @@ pub enum FinderBuildError {
     },
 }
 
-/// 统一查找规格：unit 或 motif 模式 + 构建时 dedup_nested 开关。
+/// 统一查找规格：unit 或 motif 模式 + 构建时 dedup_nested 开关与
+/// 返回坐标约定。
 #[derive(Clone, Debug)]
 pub struct FinderSpec {
     mode: SpecMode,
     dedup_nested: bool,
+    coordinate_system: CoordinateSystem,
 }
 
 impl FinderSpec {
@@ -112,6 +114,7 @@ impl FinderSpec {
         Ok(FinderSpec {
             mode: SpecMode::Units(units),
             dedup_nested: false,
+            coordinate_system: CoordinateSystem::default(),
         })
     }
 
@@ -152,6 +155,7 @@ impl FinderSpec {
         Ok(FinderSpec {
             mode: SpecMode::Motifs(simplified.into_iter().collect()),
             dedup_nested: false,
+            coordinate_system: CoordinateSystem::default(),
         })
     }
 
@@ -162,9 +166,24 @@ impl FinderSpec {
         self
     }
 
+    /// 设置返回坐标约定（构建时属性，默认 `CoordinateSystem::ZeroBased`
+    /// 即 0-based 半开 `[start, end)`）：`CoordinateSystem::OneBased` 使
+    /// `find_seq` / `find_seqs` 返回的 `(start, end)` 为 1-based 闭区间
+    /// `[start, end]`（`(motif)N` 拷贝数不受影响）。
+    pub fn coordinate_system(mut self, coordinate_system: CoordinateSystem) -> Self {
+        self.coordinate_system = coordinate_system;
+        self
+    }
+
     /// 规格模式（unit / motif）。
     pub fn mode(&self) -> &SpecMode {
         &self.mode
+    }
+
+    /// 返回坐标约定（与 builder `coordinate_system` 同名的 getter 以
+    /// `get_` 前缀区分）。
+    pub fn get_coordinate_system(&self) -> CoordinateSystem {
+        self.coordinate_system
     }
 
     pub(crate) fn is_dedup_nested(&self) -> bool {
@@ -173,7 +192,9 @@ impl FinderSpec {
 }
 
 /// 统一查找接口：单条序列的 TR 查找，输出统一为 `Region2Motif<Arc<String>>`。
-/// `(motif)N` 内联缓存由实现内部持有（构建时创建，跨调用复用）。
+/// `(motif)N` 内联缓存由实现内部持有（构建时创建，跨调用复用）；
+/// 返回坐标约定由 `FinderSpec::coordinate_system` 决定（默认 0-based
+/// 半开 `[start, end)`，可选 1-based 闭区间 `[start, end]`）。
 /// 由 `KmerFinder` / `RegexFinder` 实现；多条序列查找见 `TrFinderSeqs`
 /// 扩展 trait（独立定义以保持本 trait 的 dyn 兼容）。
 pub trait TrFinder: std::fmt::Debug {
@@ -248,7 +269,10 @@ impl TrFinder for KmerFinder {
             SpecMode::Motifs(motifs) => kmer::motif_hits(seq, motifs),
         };
         let mut match_patterns = self.match_patterns.borrow_mut();
-        finder::finalize_hits(hits, &mut match_patterns, self.spec.is_dedup_nested())
+        let region2motif =
+            finder::finalize_hits(hits, &mut match_patterns, self.spec.is_dedup_nested());
+        // 坐标转换在去重后进行：管线内部始终基于 0-based 半开区间
+        region2motif.into_coordinate_system(self.spec.get_coordinate_system())
     }
 }
 
@@ -256,6 +280,7 @@ impl TrFinder for KmerFinder {
 pub struct RegexFinder {
     regs: Vec<HashMap<String, Regex>>,
     dedup_nested: bool,
+    coordinate_system: CoordinateSystem,
     match_patterns: RefCell<HashMap<String, Arc<String>>>,
 }
 
@@ -315,6 +340,7 @@ impl RegexFinder {
         Ok(Self {
             regs,
             dedup_nested: spec.is_dedup_nested(),
+            coordinate_system: spec.get_coordinate_system(),
             match_patterns: RefCell::new(HashMap::new()),
         })
     }
@@ -324,7 +350,10 @@ impl TrFinder for RegexFinder {
     fn find_seq(&self, seq: &str) -> Region2Motif<Arc<String>> {
         let hits = finder::regex_scan(&self.regs, seq);
         let mut match_patterns = self.match_patterns.borrow_mut();
-        finder::finalize_hits(hits, &mut match_patterns, self.dedup_nested)
+        let region2motif =
+            finder::finalize_hits(hits, &mut match_patterns, self.dedup_nested);
+        // 坐标转换在去重后进行：管线内部始终基于 0-based 半开区间
+        region2motif.into_coordinate_system(self.coordinate_system)
     }
 }
 
@@ -458,6 +487,58 @@ mod tests {
                 .dedup_nested(true)
                 .is_dedup_nested()
         );
+    }
+
+    #[test]
+    fn coordinate_system_defaults_to_zero_based_and_builder_sets_it() {
+        let spec = FinderSpec::from_unit_spec("1-3").unwrap();
+        assert_eq!(spec.get_coordinate_system(), CoordinateSystem::ZeroBased);
+        assert_eq!(
+            FinderSpec::from_motif_spec("A-3")
+                .unwrap()
+                .coordinate_system(CoordinateSystem::OneBased)
+                .get_coordinate_system(),
+            CoordinateSystem::OneBased
+        );
+    }
+
+    #[test]
+    fn find_seq_supports_zero_and_one_based_coordinates() {
+        // "AT".repeat(5)：0-based 半开 [0, 10)，1-based 闭 [1, 10]
+        let seqs = HashMap::from([("s".to_string(), "AT".repeat(5))]);
+        for algorithm in [Algorithm::Kmer, Algorithm::Regex] {
+            let zero = create_finder(
+                algorithm,
+                FinderSpec::from_unit_spec("2-3").unwrap(),
+            )
+            .unwrap()
+            .find_seqs(&seqs);
+            assert_eq!(
+                sorted_hits(&zero["s"]),
+                vec![(0, 10, "(AT)5".to_string())],
+                "{algorithm:?}"
+            );
+
+            let one = create_finder(
+                algorithm,
+                FinderSpec::from_unit_spec("2-3")
+                    .unwrap()
+                    .coordinate_system(CoordinateSystem::OneBased),
+            )
+            .unwrap()
+            .find_seqs(&seqs);
+            let res = &one["s"];
+            assert_eq!(res.coordinate_system(), CoordinateSystem::OneBased);
+            assert_eq!(
+                sorted_hits(res),
+                vec![(1, 10, "(AT)5".to_string())],
+                "{algorithm:?}"
+            );
+            // flatten 按约定解释键：两种约定覆盖同一批 0-based 位置
+            let positions: std::collections::BTreeSet<_> =
+                res.flatten().keys().copied().collect();
+            assert_eq!(positions, (0..10).collect::<std::collections::BTreeSet<_>>());
+        }
     }
 
     #[test]
