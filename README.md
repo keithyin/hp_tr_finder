@@ -102,3 +102,4 @@ hp_tr_finder called calls.fa --unitAndRepeats 2-2 --extRatio 0.5 --extMax 20
 
 - `docs/CHANGELOG.md`：变更记录。
 - `docs/known-issues.md`：已知注释冗余问题与修复状态。
+- `docs/comparison-vs-trfrs.md`：与 trfrs（TRF）在 str-seqs 数据集上的对比报告。

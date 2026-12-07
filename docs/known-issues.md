@@ -29,7 +29,8 @@
 `(A){3,}` / `(C){3,}` 便在大 TR 内部独立命中一次，产出与外层注释完全嵌套的
 同聚物注释——每个重复单元一条。
 
-0.5.0 的 primitive motif 过滤（`generate_motif_core`，src/lib.rs:51）只拦截
+0.5.0 的 primitive motif 过滤（0.5.0 时为 `generate_motif_core`，src/lib.rs；该
+函数已随 0.9.0 统一接口重构移除，现行实现在 src/motif.rs 的 `is_primitive_motif`）只拦截
 "整体是短 unit 串联重复"的 motif（如 `ATAT`、`AAAA`），拦不住这种
 "局部含同聚物"的 primitive motif（`GAAA` 不是任何更短单位的串联，按定义是最简的）。
 
@@ -230,7 +231,7 @@ STR-109-2  .  .  268 270  .  .  .  Note=(C)3,CCC               ← 完全嵌套
 
 ```bash
 cd /home/keith/projects/hp_tr_finder
-cargo build --release
+cargo build --release --features cli
 ./target/release/hp_tr_finder ref /home/keith/Datasets/str-seqs/str-seqs.fa \
     --unitAndRepeats 1-3,2-3,3-3,4-3 -o /tmp/out.gff
 ```
