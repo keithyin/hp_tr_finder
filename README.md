@@ -16,20 +16,19 @@ cargo install hp_tr_finder --features cli
 ## Library
 
 CLI dependencies (`clap`, `noodles-fasta`) are optional, behind the `cli` feature.
-Depending on this crate as a library pulls in only `regex` and `intervaltree`:
+Depending on this crate as a library pulls in only `intervaltree` and `thiserror`:
 
 ```toml
 [dependencies]
-hp_tr_finder = "0.7.0"   # default features contain no CLI deps
+hp_tr_finder = "0.12.0"   # default features contain no CLI deps
 ```
 
 ### 统一查找接口（推荐）
 
-多种算法版本（kmer / regex）通过同一套 `FinderSpec` + `TrFinder` trait 使用，
-调用方无需感知各算法模块的差异：
+查找通过同一套 `FinderSpec` + `TrFinder` trait 使用：
 
 ```rust
-use hp_tr_finder::{Algorithm, FinderSpec, TrFinderSeqs, create_finder};
+use hp_tr_finder::{FinderSpec, KmerFinder, TrFinderSeqs};
 use std::collections::HashMap;
 
 // 从字符串规格构建（解析、motif 化简与校验在库内完成）
@@ -40,8 +39,8 @@ let spec = FinderSpec::from_unit_spec("1-3,2-3,3-3,4-3")?;
 // 可选 1-based 闭区间 [start, end]（TRF 风格）：
 // .coordinate_system(CoordinateSystem::OneBased)
 
-// 按算法构建 finder（kmer 的 unit 1-6 上限在此校验）
-let finder = create_finder(Algorithm::Kmer, spec)?;
+// 构建 finder（unit 模式的 1-8 上限在此校验）
+let finder = KmerFinder::new(spec)?;
 
 let mut seqs = HashMap::new();
 seqs.insert("chr1".to_string(), "ACGTACGTAAACGT".to_string());
@@ -51,8 +50,7 @@ let res = finder.find_seqs(&seqs);
 ```
 
 `(motif)N` 内联缓存为 finder 内部状态，调用方无需管理。
-也可直接使用具体实现 `KmerFinder::new(spec)` / `RegexFinder::new(spec)`
-（或 `finder.find_seq(seq)` 查找单条序列）。规格解析与 finder 构建的
+也可用 `finder.find_seq(seq)` 查找单条序列。规格解析与 finder 构建的
 错误为专用类型 `SpecParseError` / `FinderBuildError`（thiserror），
 错误信息与 CLI 一致。
 
@@ -71,34 +69,25 @@ cargo build --release --features cli
 ## 用法
 
 ```bash
-hp_tr_finder <ref|called> <input.fa> --unitAndRepeats 1-3,2-3,3-3,4-3 [--algorithm kmer|regex] [其他选项]
+hp_tr_finder <ref|called> <input.fa> --unitAndRepeats 1-3,2-3,3-3,4-3 [其他选项]
 ```
 
 - `ref`：输出每条 TR 注释（motif、拷贝数与序列片段）。
 - `called`：输出扩区合并后的 TR 区域（`--extLeft` / `--extRight` / `--extRatio` / `--extMax`）。
 
-### 算法选择 `--algorithm`（默认 `kmer`）
+### 算法
 
-- `kmer`（默认）：对每个 unit 大小 k（1-6）将序列一次线性扫描，按 k-mer 分桶收集
+- kmer：对每个 unit 大小 k（1-8）将序列一次线性扫描，按 k-mer 分桶收集
   结束位置；同一 k-mer 的升序结束位置列表中相邻差 `== k` 即重复单元连续，
-  链长 ≥ min_repeats 产出命中。复杂度约 O(6n)，仅支持 unit 1-6；
-  motif 模式按指定 motif 直接扫描位置，motif 长度不限。
-- `regex`：逐 motif 构建正则扫描（如 `1-2,2-2` 生成 `(A){2,}`、`(AC){2,}`、…），
-  支持任意 unit 大小，可用于与 kmer 结果对比验证。
-
-两种算法在绝大多数位点上输出一致；已知差异：同一 motif 的链互相重叠时
-（如 `TTCTTTCTTCTTTCT` 中 `TTCT` 的 `[0,8)` 与 `[7,15)` 两条 `(TTCT)2`），
-kmer 按旋转去重语义双保留（shift ≥ 周期视为不同 TR），regex 的非重叠扫描
-只报最左一条（详见 `docs/known-issues.md` 附注）。
+  链长 ≥ min_repeats 产出命中。复杂度约 O(6n)；
+  motif 模式按指定 motif 直接扫描位置，motif 长度不限
+  （unit 模式超出 8 时请改用 `--motifAndRepeats`）。
 
 ### 示例
 
 ```bash
-# ref 场景，kmer 算法（默认）
+# ref 场景（默认算法）
 hp_tr_finder ref genome.fa --unitAndRepeats 1-3,2-3,3-3,4-3
-
-# 同上，回退 regex 算法对比
-hp_tr_finder ref genome.fa --unitAndRepeats 1-3,2-3,3-3,4-3 --algorithm regex
 
 # motif 模式
 hp_tr_finder ref genome.fa --motifAndRepeats A-3,AT-2

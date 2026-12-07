@@ -1,7 +1,7 @@
 use clap::{Parser, ValueEnum};
 use hp_tr_finder::{
-    Algorithm as ApiAlgorithm, FinderSpec, Region2Motif, TrFinderSeqs, create_finder, expand_one,
-    expand_regions, merge_regions, pattern_motif,
+    FinderSpec, KmerFinder, Region2Motif, TrFinderSeqs, expand_one, expand_regions, merge_regions,
+    pattern_motif,
 };
 use noodles_fasta as fasta;
 use std::{
@@ -18,15 +18,8 @@ enum Scenario {
     Called,
 }
 
-/// TR 查找算法：
-/// - kmer（默认）：k-mer 位置列表 + 链式判定（gap == k），O(6n) 线性扫描；
-///   unit 模式仅支持 1-6，motif 模式按指定 motif 直接扫描位置
-/// - regex：逐 motif 构建正则扫描，支持任意 unit 大小，用于结果对比
-#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
-enum Algorithm {
-    Kmer,
-    Regex,
-}
+/// TR 查找算法（kmer）：k-mer 位置列表 + 链式判定（gap == k），O(6n) 线性扫描；
+/// unit 模式支持 1-8，motif 模式按指定 motif 直接扫描位置、长度不限
 
 #[derive(Parser)]
 #[command(
@@ -36,29 +29,17 @@ enum Algorithm {
     long_about = "\
 Given the fasta file and units_and_min_repeats setting, the program will output the tandem-repeats area in the fasta file.
 
-Algorithm overview (kmer, default): for each seq in the fasta file, do the following steps
-    1) for each unit size k (1-6), scan the sequence once, bucketing the end position of every k-mer occurrence;
+Algorithm overview (kmer): for each seq in the fasta file, do the following steps
+    1) for each unit size k (1-8), scan the sequence once, bucketing the end position of every k-mer occurrence;
     2) within each k-mer's ascending end-position list, consecutive positions with gap == k form a repeat
        chain; a chain of >= min_repeats units yields a pure-SSR hit (first_end - k, last_end);
     3) dedup rotation-redundant and (optionally) nested hits, then output the result.
-
-Algorithm overview (regex, --algorithm regex): same pipeline, but steps 1-2 are replaced by per-motif
-regex scanning, e.g. 1-2,2-2 generates [ACGT]{2,} (AC){2,}, (AG){2,}, (AT){2,}, ... regexes.
 "
 )]
 struct Cli {
     /// which scenario the program runs on
     #[arg(help = "which scenario the program runs on")]
     scenario: Scenario,
-
-    /// TR finding algorithm: kmer (default, position-list based, unit 1-6) or regex
-    #[arg(
-        long = "algorithm",
-        value_enum,
-        default_value = "kmer",
-        help = "TR finding algorithm: kmer (default, position-list based, unit 1-6) or regex (fallback for comparison)"
-    )]
-    algorithm: Algorithm,
 
     /// input fasta file
     #[arg(help = "input fasta file")]
@@ -144,7 +125,7 @@ impl Cli {
 
 /// 解析 CLI 规格参数为统一的 `FinderSpec`：字符串解析、motif 化简
 /// （GTGT-3 == GT-6）、基础校验与 dedup_nested 开关均在库层完成；
-/// kmer unit 1-6 上限与 regex 正则合法性由 `create_finder` 按算法校验。
+/// kmer unit 1-8 上限由 `KmerFinder::new` 校验。
 fn build_spec(cli: &Cli) -> Result<FinderSpec, String> {
     let spec = if let Some(spec) = &cli.unit_and_min_repeats {
         FinderSpec::from_unit_spec(spec).map_err(|e| e.to_string())?
@@ -211,14 +192,7 @@ fn tr_finder(cli: &Cli) -> Result<(), Box<dyn Error>> {
     let seqs: HashMap<String, String> = records.iter().cloned().collect();
 
     let spec = build_spec(cli).map_err(|e| -> Box<dyn Error> { e.into() })?;
-    let finder = create_finder(
-        match cli.algorithm {
-            Algorithm::Kmer => ApiAlgorithm::Kmer,
-            Algorithm::Regex => ApiAlgorithm::Regex,
-        },
-        spec,
-    )
-    .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    let finder = KmerFinder::new(spec).map_err(|e| -> Box<dyn Error> { e.into() })?;
 
     let res: HashMap<String, Region2Motif<Arc<String>>> = finder.find_seqs(&seqs);
 
@@ -291,9 +265,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Algorithm, Cli, Scenario, build_spec};
+    use super::{Cli, Scenario, build_spec};
     use clap::Parser;
-    use hp_tr_finder::{Algorithm as ApiAlgorithm, SpecMode, create_finder};
+    use hp_tr_finder::{KmerFinder, SpecMode};
 
     /// Construct a Cli from an argv slice (program name + args).
     fn cli_from(args: &[&str]) -> Cli {
@@ -530,32 +504,6 @@ mod tests {
     }
 
     #[test]
-    fn algorithm_defaults_to_kmer_and_parses() {
-        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3"]);
-        assert!(matches!(cli.algorithm, Algorithm::Kmer));
-
-        let cli = cli_from(&[
-            "ref",
-            "t.fa",
-            "--unitAndRepeats",
-            "1-3",
-            "--algorithm",
-            "regex",
-        ]);
-        assert!(matches!(cli.algorithm, Algorithm::Regex));
-
-        let cli = cli_from(&[
-            "ref",
-            "t.fa",
-            "--unitAndRepeats",
-            "1-3",
-            "--algorithm",
-            "kmer",
-        ]);
-        assert!(matches!(cli.algorithm, Algorithm::Kmer));
-    }
-
-    #[test]
     fn unit_spec_builds_units() {
         let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,2-2,6-4"]);
         match build_spec(&cli).unwrap().mode().clone() {
@@ -565,16 +513,20 @@ mod tests {
     }
 
     #[test]
-    fn kmer_rejects_unit_above_six_regex_accepts() {
-        // 同样的 spec：kmer 算法报错（提示改用 regex），regex 算法合法
-        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,7-2"]);
+    fn kmer_rejects_unit_above_max_but_accepts_unit_eight() {
+        // unit 9 超上限：报错并提示改用 motif 模式
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "1-3,9-2"]);
         let spec = build_spec(&cli).unwrap();
-        let err = create_finder(ApiAlgorithm::Kmer, spec.clone()).unwrap_err();
+        let err = KmerFinder::new(spec).unwrap_err();
         assert!(
-            err.to_string().contains("unit 1-6") && err.to_string().contains("--algorithm regex"),
+            err.to_string().contains("unit 1-8") && err.to_string().contains("--motifAndRepeats"),
             "unexpected error: {err}"
         );
-        assert!(create_finder(ApiAlgorithm::Regex, spec).is_ok());
+
+        // unit 8 恰在上限内，可正常构建
+        let cli = cli_from(&["ref", "t.fa", "--unitAndRepeats", "8-2"]);
+        let spec = build_spec(&cli).unwrap();
+        assert!(KmerFinder::new(spec).is_ok());
     }
 
     #[test]
@@ -588,94 +540,5 @@ mod tests {
             }
             other => panic!("expected Motifs, got {other:?}"),
         }
-    }
-
-    /// kmer 与 regex 两算法在同一序列、同一参数下输出必须一致。
-    fn assert_kmer_regex_agree(seq: &str, scenario: &str, args: &[&str]) {
-        let mut kmer_args = vec!["--algorithm", "kmer"];
-        kmer_args.extend_from_slice(args);
-        let kmer = run_on_seq("agree_kmer", seq, scenario, &kmer_args);
-
-        let mut regex_args = vec!["--algorithm", "regex"];
-        regex_args.extend_from_slice(args);
-        let regex = run_on_seq("agree_regex", seq, scenario, &regex_args);
-
-        assert_eq!(kmer, regex, "kmer vs regex mismatch on {seq}");
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_rotation() {
-        // (ATG)6 旋转去重后只留一条
-        assert_kmer_regex_agree(
-            "ACGTACGTAAATGATGATGATGATGATG",
-            "ref",
-            &["--unitAndRepeats", "2-5,3-4,4-4"],
-        );
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_nested_and_flag() {
-        // (GAAA)4 + 嵌套同聚物：开/关 --dedupNested 均一致
-        let seq = "GAAAGAAAGAAAGAAA";
-        assert_kmer_regex_agree(seq, "ref", &["--unitAndRepeats", "1-3,4-3"]);
-        assert_kmer_regex_agree(
-            seq,
-            "ref",
-            &["--unitAndRepeats", "1-3,4-3", "--dedupNested"],
-        );
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_adjacent_and_n() {
-        // 相邻同聚物链 + 含 N 断链序列
-        let seq = format!(
-            "{}{}{}NNNN{}{}",
-            "A".repeat(6),
-            "C".repeat(10),
-            "T".repeat(5),
-            "GT".repeat(4),
-            "AC".repeat(5)
-        );
-        assert_kmer_regex_agree(&seq, "ref", &["--unitAndRepeats", "1-3,2-3,3-3"]);
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_motif_mode() {
-        // motif 模式（含非最简 motif 化简）两算法一致
-        assert_kmer_regex_agree(
-            "NNNNNNNNNNGTGTGTGTGTGT",
-            "ref",
-            &["--motifAndRepeats", "GTGT-3"],
-        );
-        assert_kmer_regex_agree(
-            "ACGTACGTACGTAAACGT",
-            "ref",
-            &["--motifAndRepeats", "ATG-2,A-3"],
-        );
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_called_scenario() {
-        // called 场景扩区 + 合并行为一致
-        let seq = "ACGTACGTAAATGATGATGATGATGATGNNNNNNTGCATGCATGCATGCATGCA";
-        assert_kmer_regex_agree(
-            seq,
-            "called",
-            &[
-                "--unitAndRepeats",
-                "2-5,3-4,4-4",
-                "--extLeft",
-                "3",
-                "--extRight",
-                "3",
-            ],
-        );
-    }
-
-    #[test]
-    fn kmer_regex_agree_on_period_non_dividing_motif() {
-        // ACGAC（周期 3 不整除 5）纯串联：正则与链式判定均应命中
-        let seq = "ACGAC".repeat(3);
-        assert_kmer_regex_agree(&seq, "ref", &["--unitAndRepeats", "5-3"]);
     }
 }

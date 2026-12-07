@@ -203,7 +203,9 @@ mod tests {
         zero.insert((0, 16), 4);
         zero.insert((20, 26), 3);
 
-        let one = zero.clone().into_coordinate_system(CoordinateSystem::OneBased);
+        let one = zero
+            .clone()
+            .into_coordinate_system(CoordinateSystem::OneBased);
         assert_eq!(one.coordinate_system(), CoordinateSystem::OneBased);
         let mut keys: Vec<_> = one.iter().map(|(&k, _)| k).collect();
         keys.sort();
@@ -225,7 +227,10 @@ mod tests {
 
         let flattened = one.flatten();
         let positions: std::collections::BTreeSet<_> = flattened.keys().copied().collect();
-        assert_eq!(positions, (0..16).collect::<std::collections::BTreeSet<_>>());
+        assert_eq!(
+            positions,
+            (0..16).collect::<std::collections::BTreeSet<_>>()
+        );
         assert_eq!(
             flattened[&0],
             vec![((1, 16), 4)],

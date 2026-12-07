@@ -3,6 +3,29 @@
 本项目从 `0.5.0` 起记录变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.0] - 2026-12-06
+
+### Removed（破坏性）
+
+- 彻底移除 regex 算法实现与 `regex` crate 依赖（0.7.0 引入 kmer 后 regex
+  已降级为结果对比用的回退路径）：
+  - 库 API：删除 `Algorithm` 枚举、`create_finder` 工厂与 `RegexFinder`；
+    构建入口统一为 `KmerFinder::new(spec)`（迁移：`create_finder(Algorithm::Kmer, spec)`
+    → `KmerFinder::new(spec)`）。
+  - CLI：删除 `--algorithm` 参数（kmer 为唯一算法）。
+  - `FinderBuildError` 删除 `InvalidRegex` 变体；`UnitAboveMax` 错误信息
+    改为提示改用 motif 模式（`--motifAndRepeats`）。
+  - `motif::generate_motifs`（仅服务于 regex 路径的 motif 枚举）随之删除；
+    kmer 路径的 primitive 过滤使用 `is_primitive_motif`，不受影响。
+
+### Changed
+
+- kmer unit 模式上限由 6 提高到 8（`kmer::MAX_UNIT`），弥补 regex 移除后
+  unit 7/8 的能力缺口；更长的重复单位请使用 motif 模式（`--motifAndRepeats`，
+  长度不限）。
+- 同一 motif 链互相重叠的位点语义以 kmer 为准（0.11.0 已定基准），
+  regex 的非重叠 `find_iter` 语义随实现移除而消失。
+
 ## [0.11.0] - 2026-12-06
 
 ### Changed

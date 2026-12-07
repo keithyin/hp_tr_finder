@@ -1,21 +1,18 @@
-//! 正则路径的 TR 查找：逐 motif 正则扫描序列产出裸 candidate（`RawHits`），
-//! 并提供两条查找路径（regex / kmer）共用的收尾管线：物化 + 去重。
+//! TR 查找的裸 candidate 收尾管线：物化 + 去重。
 //!
-//! 架构：扫描层只产出 `(start, end, motif)` 裸 candidate，不做任何去重或
-//! 物化；`finalize_hits` 统一完成 `(motif)N` 格式化、match_patterns 内联
-//! 缓存、写入 `Region2Motif`、旋转去重与可选嵌套去重。（`--algorithm regex`，
-//! 结果对比用）
+//! 架构：扫描层（`kmer` 模块）只产出 `(start, end, motif)` 裸 candidate，
+//! 不做任何去重或物化；`finalize_hits` 统一完成 `(motif)N` 格式化、
+//! match_patterns 内联缓存、写入 `Region2Motif`、旋转去重与可选嵌套去重。
 
-use regex::Regex;
 use std::{collections::HashMap, sync::Arc};
 
 use crate::region::Region2Motif;
 use crate::{dedup_nested_hits, dedup_rotation_hits};
 
-/// 裸 candidate：两条查找路径的统一中间产物，`(start, end, motif)`。
+/// 裸 candidate：查找路径的统一中间产物，`(start, end, motif)`。
 pub(crate) type RawHits = Vec<(usize, usize, String)>;
 
-/// 统一收尾管线（正则与 kmer 两条查找路径共用，接替原 `record_hit`）：
+/// 统一收尾管线（接替原 `record_hit`）：
 /// 物化（`(motif)N` 格式化 + match_patterns 内联缓存）→ 旋转去重 →
 /// 可选嵌套去重。
 ///
@@ -50,52 +47,23 @@ pub(crate) fn finalize_hits(
     }
 }
 
-/// 正则路径的裸 candidate 提取：逐张 motif 正则映射扫描序列，
-/// 产出 `(start, end, motif)`。不含物化与去重。
-pub(crate) fn regex_scan(regs: &[HashMap<String, Regex>], seq: &str) -> RawHits {
-    let mut hits = Vec::new();
-    for regs in regs {
-        for (motif, reg) in regs {
-            for m in reg.find_iter(seq) {
-                hits.push((m.start(), m.end(), motif.clone()));
-            }
-        }
-    }
-    hits
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kmer::unit_hits;
     use std::sync::Arc;
 
-    /// unit 模式的正则映射（镜像 `RegexFinder` 的 unit 路径），
-    /// 便于直接测试扫描 + 收尾管线。
-    fn unit_regex_maps(units: &[(u8, u8)]) -> Vec<HashMap<String, Regex>> {
-        units
-            .iter()
-            .map(|&(unit, min_repeats)| {
-                crate::motif::generate_motifs(unit)
-                    .into_iter()
-                    .map(|motif| {
-                        let reg = Regex::new(&format!("({motif}){{{min_repeats},}}")).unwrap();
-                        (motif, reg)
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
-    /// 多序列查找：逐序列扫描 + 共享内联缓存收尾（镜像 `TrFinderSeqs::find_seqs`）。
+    /// 多序列查找：逐序列扫描 + 共享内联缓存收尾（镜像 `TrFinder` 的
+    /// `find_seqs`）。
     fn find_all(
-        regs: &[HashMap<String, Regex>],
+        units: &[(u8, u8)],
         seqs: &HashMap<String, String>,
         dedup_nested: bool,
     ) -> HashMap<String, Region2Motif<Arc<String>>> {
         let mut match_patterns = HashMap::new();
         seqs.iter()
             .map(|(seq_name, seq)| {
-                let hits = regex_scan(regs, seq);
+                let hits = unit_hits(seq, units);
                 (
                     seq_name.clone(),
                     finalize_hits(hits, &mut match_patterns, dedup_nested),
@@ -105,33 +73,16 @@ mod tests {
     }
 
     #[test]
-    fn test_regex_scan_and_pipeline() {
-        let all_regs = unit_regex_maps(&[(1, 3), (2, 3), (3, 3), (4, 3)]);
-
-        let mut seqs = HashMap::new();
-        seqs.insert("seq1".to_string(), "ACGTACGTAAACGT".to_string());
-        seqs.insert("seq2".to_string(), "ACACACCCGCGCG".to_string());
-        let res = find_all(&all_regs, &seqs, false);
-        println!("{res:?}");
-
-        res.iter().for_each(|(_key, value)| {
-            let mut result = value.flatten().into_iter().collect::<Vec<_>>();
-            result.sort_by_key(|v| v.0);
-            println!("{:?}", result);
-        });
-    }
-
-    #[test]
     fn test_rotation_dedup_pipeline() {
-        let all_regs = unit_regex_maps(&[(1, 3), (2, 3), (3, 3), (4, 3)]);
+        let units = &[(1, 3), (2, 3), (3, 3), (4, 3)];
 
         // A 46 bp pure-AT run only yields (AT)[0,46) and its rotation
-        // (TA)[1,45) — (ATAT)/(TATA) regexes no longer exist after the
-        // primitive filter, and (ATA)/... never match a pure AT repeat
-        // (their 2nd repeat unit is TAT). v2: (TA) is dropped (shift < p).
+        // (TA)[1,45) — ATAT/TATA are filtered out by the primitive check,
+        // and ATA/AAT chains break (their adjacent end positions differ by
+        // 2 != 3). Rotation dedup: (TA) is dropped (shift < p).
         let mut seqs = HashMap::new();
         seqs.insert("pure_at".to_string(), "AT".repeat(23));
-        let res = find_all(&all_regs, &seqs, false);
+        let res = find_all(units, &seqs, false);
         let mut kept: Vec<_> = res["pure_at"]
             .value
             .iter()
@@ -145,7 +96,7 @@ mod tests {
         // by test_dedup_cross_period_overlap_kept (motif mode).
         let mut seqs = HashMap::new();
         seqs.insert("alt".to_string(), "TATATATATATAT".to_string());
-        let res = find_all(&all_regs, &seqs, false);
+        let res = find_all(units, &seqs, false);
         let mut kept: Vec<_> = res["alt"]
             .value
             .iter()
@@ -157,17 +108,17 @@ mod tests {
 
     #[test]
     fn test_pipeline_nested_flag() {
-        let all_regs = unit_regex_maps(&[(1, 3), (4, 3)]);
+        let units = &[(1, 3), (4, 3)];
 
         // GAAAGAAAGAAAGAAA：unit-4 旋转去重后剩 (GAAA)4 [0,16)，
         // 外加 4 条嵌套的 (A)3。flag=false 保留全部 5 条，flag=true 只留外层。
         let mut seqs = HashMap::new();
         seqs.insert("gaaa".to_string(), "GAAAGAAAGAAAGAAA".to_string());
 
-        let res = find_all(&all_regs, &seqs, false);
+        let res = find_all(units, &seqs, false);
         assert_eq!(res["gaaa"].value.len(), 5);
 
-        let res = find_all(&all_regs, &seqs, true);
+        let res = find_all(units, &seqs, true);
         let mut kept: Vec<_> = res["gaaa"]
             .value
             .iter()
@@ -179,7 +130,7 @@ mod tests {
 
     #[test]
     fn test_adjacent_trs_survive_the_full_pipeline() {
-        let all_regs = unit_regex_maps(&[(1, 3), (2, 3), (3, 3), (4, 3)]);
+        let units = &[(1, 3), (2, 3), (3, 3), (4, 3)];
 
         // Three homopolymer runs with no filler between them: (A)6|(C)10|(T)5.
         let mut seqs = HashMap::new();
@@ -187,7 +138,7 @@ mod tests {
             "abutting_runs".to_string(),
             format!("{}{}{}", "A".repeat(6), "C".repeat(10), "T".repeat(5)),
         );
-        let res = find_all(&all_regs, &seqs, false);
+        let res = find_all(units, &seqs, false);
 
         let mut kept: Vec<_> = res["abutting_runs"]
             .value

@@ -1,5 +1,5 @@
 //! 命中冗余去重：旋转冗余去重（同周期起点错位 < 周期）与嵌套冗余去重
-//! （完全包含时按拷贝数裁决），正则与 kmer 两条查找路径共用。
+//! （完全包含时按拷贝数裁决），kmer 查找路径的收尾管线共用。
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,8 +19,8 @@ use crate::region::{Region2Motif, pattern_motif};
 /// 2. min_repeats ≥ 2 时，shift < p 的两个不同 motif 命中，后者的第一个完整单元
 ///    整体落在前者的周期区间内部，必为前者的旋转，即同一 TR。
 ///
-/// 前置条件：motif 均 primitive（motif 长度 = 最小周期，由 generate_motifs /
-/// simplify_motif 保证），min_repeats ≥ 2。
+/// 前置条件：motif 均 primitive（motif 长度 = 最小周期，由 kmer 扫描层的
+/// `is_primitive_motif` 过滤 / `simplify_motif` 保证），min_repeats ≥ 2。
 pub(crate) fn dedup_rotation_hits(
     region2motif: Region2Motif<Arc<String>>,
 ) -> Region2Motif<Arc<String>> {
@@ -57,7 +57,7 @@ pub(crate) fn dedup_rotation_hits(
 /// 嵌套冗余去重：外层命中完全包含内层命中时，按拷贝数 copies = (end-start)/period
 /// 裁决——内层 copies > 外层 → 仅保留内层（删外层）；内层 copies ≤ 外层 →
 /// 保留外层（删内层）。典型场景：unit-4 motif（如 GAAA、CCCT、CGCC）内部含
-/// ≥3 连同种碱基，unit-1 同聚物正则在每个重复单元内独立命中，产出与外层 TR
+/// ≥3 连同种碱基，unit-1 同聚物扫描在每个重复单元内独立命中，产出与外层 TR
 /// 完全嵌套的同聚物注释（详见 docs/known-issues.md 问题一）。
 ///
 /// 正确性依据：

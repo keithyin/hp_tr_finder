@@ -1,21 +1,23 @@
-//! k-mer 位置列表实现的 TR 查找（`--algorithm kmer`，默认算法）。
+//! k-mer 位置列表实现的 TR 查找（默认算法）。
 //!
 //! 设计（用户给定）：每个 k-mer 维护一个结束位置升序列表；列表中相邻结束
 //! 位置差 == k 即表示该 k-mer 作为重复单元连续出现（pure SSR），连续段
 //! （链）长度 ≥ min_repeats 即产出命中 `(first_end - k, last_end)`。
 //!
 //! 约定：
-//! - 仅匹配大写 ACGT（与正则路径的字符级匹配语义一致，N/小写天然断链）；
-//! - 仅处理 primitive k-mer（复用 `is_primitive_motif`，镜像正则路径的
-//!   motif 枚举过滤），避免 ATAT 等 4-mer 与 2-mer 重复报告；
+//! - 仅匹配大写 ACGT（N/小写天然断链）；
+//! - 仅处理 primitive k-mer（复用 `is_primitive_motif`），避免 ATAT 等
+//!   4-mer 与 2-mer 重复报告；
 //! - 产出裸 candidate（`(start, end, motif)`）后交给 `finder::finalize_hits`
 //!   统一物化（`(motif)N` 标注 + 内联缓存）并复用 `dedup` 模块的旋转/嵌套
-//!   去重管线，与正则路径同构，输出零改动。
+//!   去重管线，输出零改动。
 
 use crate::motif::is_primitive_motif;
 
-/// unit 模式支持的最大 k
-pub const MAX_UNIT: u8 = 6;
+/// unit 模式支持的最大 k。受 `u32` base-4 编码限制理论上限为 16（2k ≤ 32
+/// 位）；桶数组为 4^k 个 `Vec<u32>`，k=8 约 1.6 MB 空桶，更大 unit 请走
+/// motif 模式（长度不限）。
+pub const MAX_UNIT: u8 = 8;
 
 const BASE_CHARS: [u8; 4] = *b"ACGT";
 
@@ -47,8 +49,7 @@ fn decode_code(mut code: u32, k: usize) -> String {
 /// 同一 motif 的链可能互相重叠（如 TTCTTCTTTCTTCC 中 TTCT 同时存在链
 /// [349,357) 与 [356,364)，共享 1 bp），全部保留：链间 shift ≥ p 按旋转
 /// 去重规则（dedup 模块）视为不同 TR 双保留，属问题二"部分重叠"范畴。
-/// 跨 motif 的重叠同理不受影响。注意与 regex 路径的差异：正则
-/// `find_iter` 非重叠扫描只报最左的 [349,357)，重叠位点两算法输出不同。
+/// 跨 motif 的重叠同理不受影响。
 fn chain_hits(positions: &[u32], k: usize, min_repeats: usize) -> Vec<(usize, usize)> {
     let mut hits = Vec::new();
     let mut run_start = 0usize;
@@ -56,10 +57,7 @@ fn chain_hits(positions: &[u32], k: usize, min_repeats: usize) -> Vec<(usize, us
         let broken = i == positions.len() || positions[i] - positions[i - 1] != k as u32;
         if broken {
             if i - run_start >= min_repeats {
-                hits.push((
-                    positions[run_start] as usize - k,
-                    positions[i - 1] as usize,
-                ));
+                hits.push((positions[run_start] as usize - k, positions[i - 1] as usize));
             }
             run_start = i;
         }
@@ -118,8 +116,8 @@ pub(crate) fn unit_hits(seq: &str, units: &[(u8, u8)]) -> Vec<(usize, usize, Str
 }
 
 /// motif 模式命中提取：对每个指定 motif 直接逐窗口精确比较收集结束位置
-/// （不做 base-4 全编码），共用链式判定。motif 长度不限（1-6 限制仅作用于
-/// unit 模式）。
+/// （不做 base-4 全编码），共用链式判定。motif 长度不限（MAX_UNIT 限制仅
+/// 作用于 unit 模式）。
 pub(crate) fn motif_hits(seq: &str, motifs: &[(String, usize)]) -> Vec<(usize, usize, String)> {
     let bytes = seq.as_bytes();
     let n = bytes.len();
@@ -185,12 +183,9 @@ mod tests {
     fn test_chain_hits_keeps_overlapping_same_motif_chains() {
         // TTCTTCTTTCTTCC（复现 STR29 真实形态）：TTCT 结束位置 353,357,360,364
         // 形成两条重叠链 [349,357) 与 [356,364)（共享 1 bp，shift=7 ≥ p=4），
-        // 按旋转去重语义双保留（regex 非重叠扫描只报最左链，属已知算法差异）
+        // 按旋转去重语义双保留
         let positions = [353, 357, 360, 364];
-        assert_eq!(
-            chain_hits(&positions, 4, 2),
-            vec![(349, 357), (356, 364)]
-        );
+        assert_eq!(chain_hits(&positions, 4, 2), vec![(349, 357), (356, 364)]);
 
         // 相接（不重叠）的链都保留
         let positions = [2, 4, 6, 8];
@@ -246,7 +241,7 @@ mod tests {
 
     #[test]
     fn test_unit_hits_lowercase_ignored() {
-        // 小写不参与（与正则大小写敏感语义一致）
+        // 小写不参与匹配，作为断链点
         assert!(unit_hits("atatatat", &[(2, 2)]).is_empty());
     }
 
@@ -280,7 +275,7 @@ mod tests {
         let hits = motif_hits("GTGTGTGT", &[("GT".to_string(), 4)]);
         assert_eq!(hits, vec![(0, 8, "GT".to_string())]);
 
-        // 任意长度 motif（不受 1-6 限制）
+        // 任意长度 motif（不受 MAX_UNIT 限制）
         let hits = motif_hits("ACGTACGTACGT", &[("ACGT".to_string(), 3)]);
         assert_eq!(hits, vec![(0, 12, "ACGT".to_string())]);
 
@@ -290,7 +285,7 @@ mod tests {
 
     #[test]
     fn test_kmer_finder_pipeline() {
-        // 与 finder 模块的正则管线场景对齐：纯 AT 旋转去重后只留一条
+        // 纯 AT 旋转去重后只留一条
         let finder = KmerFinder::new(FinderSpec::from_unit_spec("2-3").unwrap()).unwrap();
         let res = finder.find_seq(&"AT".repeat(23));
         assert_eq!(res.value.get(&(0, 46)).map(|s| s.as_str()), Some("(AT)23"));

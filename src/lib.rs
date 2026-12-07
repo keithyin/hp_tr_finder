@@ -7,10 +7,9 @@ pub mod kmer;
 pub mod motif;
 pub mod region;
 
-// 统一查找接口（推荐入口）：FinderSpec 规格解析 + TrFinder trait + 工厂
+// 统一查找接口（推荐入口）：FinderSpec 规格解析 + TrFinder trait + KmerFinder
 pub use api::{
-    Algorithm, FinderBuildError, FinderSpec, KmerFinder, RegexFinder, SpecMode, SpecParseError,
-    TrFinder, TrFinderSeqs, create_finder,
+    FinderBuildError, FinderSpec, KmerFinder, SpecMode, SpecParseError, TrFinder, TrFinderSeqs,
 };
 
 // 对外公共 API（re-export，调用方无需关心具体模块划分）
@@ -20,5 +19,5 @@ pub use region::{
     pattern_motif,
 };
 
-// crate 内共享（正则与 kmer 两条查找路径共用的去重管线）
+// crate 内共享（kmer 查找路径共用的去重管线）
 use dedup::{dedup_nested_hits, dedup_rotation_hits};

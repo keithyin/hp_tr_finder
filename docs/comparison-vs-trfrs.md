@@ -2,6 +2,8 @@
 
 - 日期：2026-11-21
 - 对比对象：`hp_tr_finder` 0.6.0（/home/keith/projects/hp_tr_finder）vs `trfrs` 5.3.0（/home/keith/projects/trfrs）
+- 注：hp_tr_finder 0.12.0 起正则实现被 k-mer 链式判定取代，文中"正则/正则语义"
+  指完美重复（连续完整拷贝）匹配语义；工程信息（依赖、内存模型）已更新至当前版本。
 - 数据集：`/home/keith/Datasets/str-seqs/str-seqs.fa`（70 条序列，50,470 bp，单序列 228–1053 bp，中位 722 bp；碱基组成 A 27.1% / T 27.0% / G 23.6% / C 22.3%，含 1 个 N）
 - 产物与分析脚本：`/tmp/hp_vs_trfrs/`（各配置输出、`analysis.json`、`scripts/*.py`）
 
@@ -193,8 +195,8 @@
 | | hp_tr_finder | trfrs |
 |---|---|---|
 | 耗时（本数据集） | 0.015 s | 0.24 s（≈16×；50kb 级都无瓶颈） |
-| 内存模型 | 正则扫描，常数级 | DP 矩阵 ~604 B/碱基（本数据约 30 MB；`--str` 也不降扫描量，百万碱基级需数百 MB） |
-| 依赖 | regex + intervaltree + thiserror（CLI 另需 clap + noodles-fasta） | clap + thiserror + libc（单二进制） |
+| 内存模型 | k-mer 线性扫描，常数级 | DP 矩阵 ~604 B/碱基（本数据约 30 MB；`--str` 也不降扫描量，百万碱基级需数百 MB） |
+| 依赖 | intervaltree + thiserror（CLI 另需 clap + noodles-fasta） | clap + thiserror + libc（单二进制） |
 | 许可证 | MIT | AGPL-3.0-or-later（继承 TRF） |
 | 质量保障 | 单元 + CLI 端到端测试；known-issues.md 记录已知冗余 | 与 C 参考实现逐字节回归测试、库 API 测试、`scripts/ssr_check.py` 独立参考实现校验 |
 | 库 API | `TrFinderSeqs::find_seqs` / `TrFinder::find_seq`（统一 `FinderSpec` 入口） | `TrfFinder::find`，`Send + Sync` 可复用 |

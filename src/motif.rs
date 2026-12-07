@@ -1,35 +1,4 @@
-//! Motif 生成与化简：枚举最简（primitive）motif（供 regex 路径构建
-//! 正则映射），以及 motif 的最简形式化简工具。
-
-static BASES: [u8; 4] = *b"ACGT";
-
-/// 枚举长度为 unit_size 的全部最简（primitive）motif，供 regex 路径构建
-/// 正则映射（primitive 过滤镜像 kmer 路径的 `is_primitive_motif` 判定）。
-pub(crate) fn generate_motifs(unit_size: u8) -> Vec<String> {
-    let mut tracer = vec![];
-    let mut motifs = vec![];
-    generate_motif_core(unit_size as usize, &mut tracer, &mut motifs);
-    motifs
-}
-
-fn generate_motif_core(remain_base_num: usize, tracer: &mut Vec<u8>, result: &mut Vec<String>) {
-    if remain_base_num == 0 {
-        let motif = String::from_utf8(tracer.clone()).unwrap();
-        // 过滤非最简（non-primitive）motif：本身是更短单位串联重复的 motif
-        // （含同聚物，如 AAAA、GTGT），避免同一 TR 被长短 unit 重复报告
-        if tracer.len() > 1 && !is_primitive_motif(&motif) {
-            return;
-        }
-        result.push(motif);
-        return;
-    }
-
-    for cur_base in BASES {
-        tracer.push(cur_base);
-        generate_motif_core(remain_base_num - 1, tracer, result);
-        tracer.pop();
-    }
-}
+//! Motif 工具：primitive 判定与最简形式化简。
 
 /// motif 是最简（primitive）当且仅当它不是任何更短前缀的串联重复。
 /// 例如 AAAA（周期 1）、GTGT（周期 2）都是非最简，ACGT、ACGAC 是最简
@@ -63,55 +32,6 @@ pub fn simplify_motif(motif: &str) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_generate_motifs() {
-        let motifs = generate_motifs(2);
-        assert_eq!(
-            motifs,
-            vec![
-                "AC", "AG", "AT", "CA", "CG", "CT", "GA", "GC", "GT", "TA", "TC", "TG"
-            ]
-        );
-
-        let motifs = generate_motifs(3);
-        assert_eq!(
-            motifs,
-            vec![
-                "AAC", "AAG", "AAT", "ACA", "ACC", "ACG", "ACT", "AGA", "AGC", "AGG", "AGT", "ATA",
-                "ATC", "ATG", "ATT", "CAA", "CAC", "CAG", "CAT", "CCA", "CCG", "CCT", "CGA", "CGC",
-                "CGG", "CGT", "CTA", "CTC", "CTG", "CTT", "GAA", "GAC", "GAG", "GAT", "GCA", "GCC",
-                "GCG", "GCT", "GGA", "GGC", "GGT", "GTA", "GTC", "GTG", "GTT", "TAA", "TAC", "TAG",
-                "TAT", "TCA", "TCC", "TCG", "TCT", "TGA", "TGC", "TGG", "TGT", "TTA", "TTC", "TTG"
-            ]
-        );
-    }
-
-    #[test]
-    fn test_generate_motifs_filters_non_primitive() {
-        // unit 4：非最简 motif（含同聚物）不应出现
-        let motifs = generate_motifs(4);
-        for m in ["AAAA", "CCCC", "GTGT", "ACAC", "ATAT"] {
-            assert!(!motifs.contains(&m.to_string()), "{m} should be filtered");
-        }
-        // 最简 motif 应保留（ACGTAC 是最简 6-mer，只应在 unit 6 中出现）
-        for m in ["GTAT", "ACGT", "AAGT"] {
-            assert!(motifs.contains(&m.to_string()), "{m} should be kept");
-        }
-        assert!(!motifs.contains(&"ACGTAC".to_string()));
-        assert!(generate_motifs(6).contains(&"ACGTAC".to_string()));
-
-        // 周期不整除长度的 motif 不应被误过滤（ACGAC 周期 3，n=5）
-        let motifs = generate_motifs(5);
-        assert!(motifs.contains(&"ACGAC".to_string()));
-        assert!(motifs.contains(&"AAAAT".to_string())); // 周期 3 不整除 5，仍是最简
-        assert!(!motifs.contains(&"AAAAA".to_string())); // 同聚物被过滤
-
-        // 过滤后 primitive 枚举不含任何重复：2-mer 全部两两不同
-        let motifs2 = generate_motifs(2);
-        let unique: std::collections::BTreeSet<_> = motifs2.iter().collect();
-        assert_eq!(unique.len(), motifs2.len());
-    }
 
     #[test]
     fn test_is_primitive_motif() {
